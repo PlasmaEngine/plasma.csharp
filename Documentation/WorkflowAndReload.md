@@ -1,12 +1,32 @@
 # C# workflow and reload
 
-Implementation notes, 1 October 2026. Tested on Windows x64 with .NET SDK 10.0.400, Roslyn 5.9 and the package's private .NET 10.0.10 runtime.
+Implementation notes, 1 October 2026, updated 28 November 2026 for SDK-free builds. Tested on Windows x64 with .NET SDK 10.0.402, the package's pinned Roslyn 5.9.0 and its private .NET 10.0.10 runtime.
 
 ## Start a project
 
-Install `plasma.csharp` through the project's package configuration. Use a matching engine/package ABI and a .NET 10 SDK accepted by the project's `global.json`. New generated projects accept newer .NET 10 feature bands. The package uses its bundled runtime first; compatible installed runtime patches can be used when machine resolution is necessary. The engine log identifies the runtime actually selected.
+Install `plasma.csharp` through the project's package configuration, with a matching engine/package ABI. No .NET SDK is needed to edit, compile, hot-reload or export scripts: the package ships its own pinned C# compiler (Roslyn) and .NET reference assemblies. Install the package's bundled .NET runtime component, or the .NET 10 Runtime, for the compiler and the scripts to run on. The engine log identifies the runtime actually selected.
 
-Open the C# project asset. Its **Setup** tab checks packaged runtime/tool files and runs an SDK check in the project's directory. A missing tool means the package should be rebuilt or reinstalled. SDK errors explain the applicable `global.json` policy. ABI validation happens when the hosted runtime initializes; the Setup tab does not simulate that check.
+### Compiler paths
+
+| Build | Machine | Compiler path |
+| --- | --- | --- |
+| Editor | .NET SDK 10.0.301 or a newer 10.0 that the project's `global.json` accepts | **SDK**: the SDK's MSBuild evaluates the project (NuGet restore, analyzers); the package's compiler server compiles it, so in-place hot reload works |
+| Editor | No SDK, or one too old or of another major version | **Bundled**: the package evaluates the project itself and compiles against its bundled reference assemblies |
+| Release (every project export) | Any | **Bundled, always.** An installed SDK and `PLASMA_CSHARP_COMPILER` are ignored, so a release never depends on the build machine |
+
+Every build logs one `C# compiler path:` line naming the path and the Roslyn, language, reference-pack and runtime versions, so two machines' builds can be compared at a glance. Both paths compile with the same pinned Roslyn and C# 14 (the generated project pins `LangVersion`), and the package's parity tests compile the same scripts both ways and compare the results.
+
+`PLASMA_CSHARP_COMPILER=sdk|bundled` forces one path for editor builds, for CI parity runs, for reproducing an artist's bundled build on a machine with the SDK, or to step around a broken SDK. It never affects release builds.
+
+The bundled path builds what the generated project uses: properties, `Compile` globs, file references, analyzers, additional files, global usings and a `Directory.Build.props` without imports or targets. Anything else - custom MSBuild targets, imports, embedded resources, other target frameworks - needs the SDK, and the build log names the construct and its line.
+
+### NuGet packages and project references
+
+These are restored and built by the SDK. To build such a project on a machine without the SDK, and to ship it at all, run **Vendor C# dependencies** once on a machine with the SDK. It copies the restored packages (with their licence files) and the built project references into `Libraries/`, and records them, with hashes, in `Libraries/vendor.lock.json`. Commit `Libraries/` with the project. The project keeps its `PackageReference` and `ProjectReference` items, so SDK builds are unchanged; the bundled compiler resolves them through the lock and refuses a package at another version, a changed vendored file or an edited referenced project, with a message saying to vendor again.
+
+### Setup
+
+Open the C# project asset. Its **Setup** tab checks the packaged runtime, compiler and reference-assembly files, and reports whether a usable SDK is installed and so which compiler path editor builds take. A missing tool means the package should be rebuilt or reinstalled. A missing SDK is not an error. ABI validation happens when the hosted runtime initializes; the Setup tab does not simulate that check.
 
 Use **Create Script**, build the project, then assign its compiled script subasset to a Script Component. New scripts have explicit persistent IDs. Keep an existing ID when moving or renaming a script. Give a copied script a new GUID; the generator rejects duplicate identities. Before renaming an older script that has no explicit ID, pin the persistent GUID from its current compiled descriptor into `[PlasmaScript(Id = "...")]`.
 
