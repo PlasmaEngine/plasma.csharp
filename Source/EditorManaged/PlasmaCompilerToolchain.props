@@ -1,0 +1,41 @@
+<Project>
+  <!--
+    The bundled C# compiler: one pinned Roslyn and one pinned set of .NET reference assemblies.
+
+    Every release build compiles with exactly these, whatever .NET SDK the machine has, and editor builds on a
+    machine without a usable SDK do too. The generated script project pins the same Roslyn for the SDK path
+    (PlasmaCompilerToolsetVersion), so both paths compile with the same compiler.
+  -->
+  <PropertyGroup>
+    <PlasmaRoslynVersion>5.9.0</PlasmaRoslynVersion>
+    <PlasmaReferencePackVersion>10.0.10</PlasmaReferencePackVersion>
+    <PlasmaScriptLangVersion>14.0</PlasmaScriptLangVersion>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- The tools' apphosts find the bundled runtime (Bin/<cfg>/DotNet) through DOTNET_ROOT, which the editor sets for
+         them (plCSharpEditorPaths::UseBundledRuntime) and the compiler client passes on to its server. The SDK only
+         embeds AppHostRelativeDotNet when publishing, so it is not used here. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[$(PlasmaRoslynVersion)]" />
+    <PackageDownload Include="Microsoft.NETCore.App.Ref" Version="[$(PlasmaReferencePackVersion)]" />
+  </ItemGroup>
+
+  <!-- The reference assemblies and the framework's source generators, laid out beside the compiler as ref/. -->
+  <Target Name="PlasmaCopyReferencePack" AfterTargets="CopyFilesToOutputDirectory">
+    <PropertyGroup>
+      <_PlasmaRefPackRoot>$(NuGetPackageRoot)microsoft.netcore.app.ref/$(PlasmaReferencePackVersion)/</_PlasmaRefPackRoot>
+    </PropertyGroup>
+    <ItemGroup>
+      <_PlasmaRefAssembly Include="$(_PlasmaRefPackRoot)ref/net10.0/*.dll" />
+      <_PlasmaRefAnalyzer Include="$(_PlasmaRefPackRoot)analyzers/dotnet/cs/*.dll" />
+      <_PlasmaRefNotice Include="$(_PlasmaRefPackRoot)LICENSE.TXT;$(_PlasmaRefPackRoot)THIRD-PARTY-NOTICES.TXT" />
+    </ItemGroup>
+    <Error Condition="'@(_PlasmaRefAssembly)' == ''" Text="Microsoft.NETCore.App.Ref $(PlasmaReferencePackVersion) was not restored to '$(_PlasmaRefPackRoot)'." />
+    <Copy SourceFiles="@(_PlasmaRefAssembly)" DestinationFolder="$(OutDir)ref/net10.0" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_PlasmaRefAnalyzer)" DestinationFolder="$(OutDir)ref/analyzers" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_PlasmaRefNotice)" DestinationFolder="$(OutDir)ref" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)ThirdPartyNotices.txt" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <WriteLinesToFile File="$(OutDir)ref/version.txt" Lines="$(PlasmaReferencePackVersion)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+</Project>

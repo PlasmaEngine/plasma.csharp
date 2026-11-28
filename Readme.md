@@ -7,6 +7,14 @@ package.
 Published as [`plasma.csharp`](https://plasmaengine.github.io/PlasmaPackages/index.plPackageIndex) in
 the Plasma package registry.
 
+## No .NET SDK needed to use it
+
+The package ships its own pinned C# compiler (Roslyn 5.9.0) and .NET 10 reference assemblies, so editing,
+compiling, hot-reloading and exporting scripts work on a machine without a .NET SDK. When a usable SDK is
+installed, editor builds use it; release builds always use the bundled compiler. See
+[Workflow and reload](Documentation/WorkflowAndReload.md#compiler-paths). Building the package itself still needs
+the SDK.
+
 ## The .NET runtime is optional
 
 The package ships a private .NET 10 runtime as an **optional** component — 77 MB on disk, 36 MB as a

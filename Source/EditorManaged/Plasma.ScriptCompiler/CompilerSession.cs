@@ -102,14 +102,16 @@ internal sealed class CompilerSession : IDisposable
             double analyzersMs = stage.Elapsed.TotalMilliseconds; stage.Restart();
             using var pe = new MemoryStream();
             using var pdb = new MemoryStream();
-            EmitResult emitted = generated.Emit(pe, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
+            using var xml = _generateDocumentation ? new MemoryStream() : null;
+            EmitResult emitted = generated.Emit(pe, pdb, xmlDocumentationStream: xml, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
             allDiagnostics.AddRange(emitted.Diagnostics);
             _diagnostics = string.Join('\n', allDiagnostics.Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
                 .Select(d => d.ToString()).Distinct()) + "\n";
             if (!emitted.Success || allDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
-                return new(false, _diagnostics);
+                return new(false, CompilerPath() + "\n" + _diagnostics, CompilerPath: CompilerPath());
             _pe = pe.ToArray();
             _pdb = pdb.ToArray();
+            _xml = xml?.ToArray();
             double emitMs = stage.Elapsed.TotalMilliseconds; stage.Restart();
             _updates = JsonSerializer.Serialize(_hotReload.Compile((CSharpCompilation)generated, _pe, _pdb));
             _diagnostics += $"Compiler stages: generators {generatorsMs:F1} ms, diagnostics {diagnosticsMs:F1} ms, analyzers {analyzersMs:F1} ms, emit {emitMs:F1} ms, deltas {stage.Elapsed.TotalMilliseconds:F1} ms.\n";
@@ -125,6 +127,7 @@ internal sealed class CompilerSession : IDisposable
         string target = Path.Combine(request.Output, Property("TargetFileName"));
         File.WriteAllBytes(target, _pe!);
         File.WriteAllBytes(Path.ChangeExtension(target, ".pdb"), _pdb!);
+        if (_xml is not null) File.WriteAllBytes(Path.ChangeExtension(target, ".xml"), _xml);
         CopyDependencies(request.Output);
         if (_bindingPe is not null) File.WriteAllBytes(Path.Combine(request.Output, "Plasma.ProjectBindings.dll"), _bindingPe);
         string descriptors = Path.Combine(request.Output, "Plasma.ScriptDescriptors.json");
@@ -135,10 +138,54 @@ internal sealed class CompilerSession : IDisposable
         }
         else File.WriteAllText(descriptors, _descriptor);
         File.WriteAllText(Path.Combine(request.Output, "Plasma.HotReload.json"), _updates!);
-        return new(true, _diagnostics + $"C# compiler: {(reused ? "cached artifact" : changed ? "incremental compilation" : "initial compilation")}, {timer.Elapsed.TotalMilliseconds:F1} ms.\n");
+        return new(true, CompilerPath() + "\n" + _diagnostics + $"C# compiler: {(reused ? "cached artifact" : changed ? "incremental compilation" : "initial compilation")}, {timer.Elapsed.TotalMilliseconds:F1} ms.\n", CompilerPath: CompilerPath());
     }
 
+    /// Which evaluator built the current compilation ("sdk" or "bundled"); reported in the compiler-path line.
+    private string _evaluator = string.Empty;
+    private string _sdkVersion = string.Empty;
+    private string _forced = string.Empty;
+    private bool _release;
+
     private void Evaluate(BuildRequest request)
+    {
+        // Requests from the compiler client arrive settled; a caller that hands "auto" straight to a session (a test)
+        // is resolved in this process. A release request is resolved again regardless, so nothing can route it to the SDK.
+        if (request.Release || request.Evaluator is not (Evaluators.Sdk or Evaluators.Bundled) || (request.Evaluator == Evaluators.Sdk && request.SdkHost.Length == 0))
+            request = Program.Resolve(request);
+        JsonDocument evaluation = request.Evaluator == Evaluators.Sdk
+            ? EvaluateWithMSBuild(request)
+            : ProjectModel.Evaluate(request.Project, request.Configuration, request.Manifest);
+        _evaluation?.Dispose();
+        _evaluation = evaluation;
+        _evaluator = request.Evaluator;
+        _sdkVersion = request.SdkVersion;
+        _forced = request.Forced;
+        _release = request.Release;
+        Configure(request);
+    }
+
+    /// The compiler-path line every build reports, so two machines' builds can be compared at a glance.
+    private string CompilerPath()
+    {
+        string roslyn = typeof(CSharpCompilation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+            ?? typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ?? "unknown";
+        string runtime = $"{Environment.Version} ({Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "../../.."))})";
+        string language = Property("LangVersion");
+        string forced = _forced.Length != 0 ? $" | forced by PLASMA_CSHARP_COMPILER={_forced}" : string.Empty;
+        string bundled = _release ? "bundled (release build)" : "bundled";
+        return _evaluator == Evaluators.Sdk
+            ? $"C# compiler path: SDK {_sdkVersion} | MSBuild evaluation | Roslyn {roslyn} | LangVersion {language} | runtime {runtime}{forced}"
+            : $"C# compiler path: {bundled} | Roslyn {roslyn} | LangVersion {language} | ref pack {ReferencePackVersion()} | runtime {runtime}{forced}";
+    }
+
+    private static string ReferencePackVersion()
+    {
+        string marker = Path.Combine(ProjectModel.ReferencePackRoot, "version.txt");
+        return File.Exists(marker) ? File.ReadAllText(marker).Trim() : "unknown";
+    }
+
+    internal static JsonDocument EvaluateWithMSBuild(BuildRequest request)
     {
         // A retained Roslyn compilation cannot execute arbitrary user build targets. Let MSBuild
         // own these projects rather than silently omitting custom generation or packaging steps.
@@ -154,13 +201,16 @@ internal sealed class CompilerSession : IDisposable
                     throw new NotSupportedException("Custom directory build imports or targets require the CLI build.");
             }
         }
-        var start = new ProcessStartInfo("dotnet") { WorkingDirectory = Path.GetDirectoryName(request.Project)!,
+        // The launcher the client resolved: the server's own PATH belongs to whichever client happened to start it.
+        var start = new ProcessStartInfo(request.SdkHost.Length != 0 ? request.SdkHost : "dotnet") { WorkingDirectory = Path.GetDirectoryName(request.Project)!,
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        // The server may run on the bundled runtime through DOTNET_ROOT; MSBuild and its tasks belong to the installed SDK.
+        start.Environment.Remove("DOTNET_ROOT");
         foreach (string arg in new[] { "msbuild", request.Project, "-nologo", "-restore",
             "-target:ResolveReferences;GenerateGlobalUsings;GenerateAssemblyInfo;GenerateBuildDependencyFile",
-            "-getProperty:TargetFileName,AssemblyName,DefineConstants,Nullable,AllowUnsafeBlocks,LangVersion,MSBuildAllProjects,OutputType,ProjectDepsFilePath,TreatWarningsAsErrors,WarningsAsErrors,WarningsNotAsErrors,NoWarn,WarningLevel,CheckForOverflowUnderflow,SignAssembly,DelaySign,ApplicationIcon,Win32Resource,PlasmaSeparateBindings",
-            "-getItem:Compile,ReferencePath,Analyzer,AdditionalFiles,ProjectReference", "-property:Configuration=" + request.Configuration,
-            "-property:PlasmaBindingManifest=" + request.Manifest, "-property:Optimize=false", "-property:DebugSymbols=true", "-property:DebugType=portable" })
+            "-getProperty:TargetFileName,AssemblyName,DefineConstants,Nullable,AllowUnsafeBlocks,LangVersion,MSBuildAllProjects,OutputType,ProjectDepsFilePath,TreatWarningsAsErrors,WarningsAsErrors,WarningsNotAsErrors,NoWarn,WarningLevel,CheckForOverflowUnderflow,SignAssembly,DelaySign,ApplicationIcon,Win32Resource,PlasmaSeparateBindings,GenerateDocumentationFile,Optimize,Configuration",
+            "-getItem:Compile,ReferencePath,ReferenceCopyLocalPaths,Analyzer,AdditionalFiles,ProjectReference", "-property:Configuration=" + request.Configuration,
+            "-property:PlasmaBindingManifest=" + request.Manifest, "-property:CopyLocalLockFileAssemblies=true", "-property:Optimize=false", "-property:DebugSymbols=true", "-property:DebugType=portable" })
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new IOException("Could not evaluate C# project.");
         Task<string> output = process.StandardOutput.ReadToEndAsync();
@@ -170,8 +220,11 @@ internal sealed class CompilerSession : IDisposable
         if (process.ExitCode != 0) throw new InvalidDataException(json + errors.GetAwaiter().GetResult());
         int beginning = json.IndexOf('{');
         if (beginning < 0) throw new InvalidDataException("MSBuild did not return evaluated inputs.");
-        _evaluation?.Dispose();
-        _evaluation = JsonDocument.Parse(json[beginning..]);
+        return JsonDocument.Parse(json[beginning..]);
+    }
+
+    private void Configure(BuildRequest request)
+    {
         if (Property("OutputType") != "Library") throw new NotSupportedException("Persistent script compilation requires a library project.");
         if (ItemPaths("ProjectReference").Any())
             throw new NotSupportedException("Project references require the CLI build so referenced projects are built first.");
@@ -190,7 +243,11 @@ internal sealed class CompilerSession : IDisposable
             throw new NotSupportedException("This project's signing or native resources require the CLI compiler.");
         if (!LanguageVersionFacts.TryParse(Property("LangVersion"), out LanguageVersion language))
             throw new NotSupportedException("The project's C# language version is unsupported.");
+        // GenerateDocumentationFile makes csc diagnose doc comments (CS1570, CS1572, ...). Parse them the same way
+        // here, or a malformed comment fails the SDK build under TreatWarningsAsErrors and passes this one.
+        _generateDocumentation = Property("GenerateDocumentationFile").Equals("true", StringComparison.OrdinalIgnoreCase);
         var parse = new CSharpParseOptions(language,
+            documentationMode: _generateDocumentation ? DocumentationMode.Diagnose : DocumentationMode.Parse,
             preprocessorSymbols: Property("DefineConstants").Split(';', StringSplitOptions.RemoveEmptyEntries));
         _trees.Clear();
         _additionalHash = null;
@@ -255,6 +312,8 @@ internal sealed class CompilerSession : IDisposable
     }
 
     private Dictionary<string, string> _referenceHashes = new(StringComparer.OrdinalIgnoreCase);
+    private bool _generateDocumentation;
+    private byte[]? _xml;
     private void CompileBindings(string hash, string root)
     {
         var parse = (CSharpParseOptions)_compilation!.SyntaxTrees.First().Options;
@@ -287,13 +346,21 @@ internal sealed class CompilerSession : IDisposable
             string path = reference.GetProperty("FullPath").GetString()!;
             File.Copy(path, Path.Combine(output, Path.GetFileName(path)), overwrite: true);
         }
+        // NuGet packages' and project references' runtime assemblies, which ship beside the script assembly.
+        if (_evaluation!.RootElement.GetProperty("Items").TryGetProperty("ReferenceCopyLocalPaths", out JsonElement runtime))
+            foreach (var item in runtime.EnumerateArray())
+            {
+                string path = item.GetProperty("FullPath").GetString()!;
+                if (Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                    File.Copy(path, Path.Combine(output, Path.GetFileName(path)), overwrite: true);
+            }
         string deps = Property("ProjectDepsFilePath");
         if (File.Exists(deps)) File.Copy(deps, Path.Combine(output, Path.GetFileName(deps)), overwrite: true);
     }
 
     private static string ConfigurationHash(string directory, BuildRequest request)
     {
-        var entries = new List<string> { request.Project, request.Manifest, request.Configuration };
+        var entries = new List<string> { request.Project, request.Manifest, request.Configuration, request.Evaluator, request.SdkVersion, request.Forced, request.Release ? "release" : "editor" };
         void Visit(string folder)
         {
             foreach (string child in Directory.EnumerateDirectories(folder).Order(StringComparer.Ordinal))

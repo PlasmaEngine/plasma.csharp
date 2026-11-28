@@ -258,7 +258,10 @@ public static unsafe partial class Bootstrap
             string shadowRoot = string.IsNullOrWhiteSpace(requestedShadowRoot)
                 ? Path.Combine(Path.GetTempPath(), "Plasma", "CSharp", "Generations")
                 : Path.GetFullPath(requestedShadowRoot);
-            string shadowDirectory = immutable ? string.Empty : Path.Combine(shadowRoot, id.ToString("X16", CultureInfo.InvariantCulture));
+            // Generation ids restart in every process; the process id keeps two hosts (an editor's engine process and a
+            // test, or a restarted editor) from sharing, and corrupting, one shadow directory.
+            string shadowDirectory = immutable ? string.Empty : Path.Combine(shadowRoot,
+                Environment.ProcessId.ToString("X8", CultureInfo.InvariantCulture) + "-" + id.ToString("X16", CultureInfo.InvariantCulture));
             if (!immutable) ValidateShadowCopyLocation(assemblyPath, shadowDirectory);
 
             GenerationLoadContext? loadContext = null;
@@ -1330,6 +1333,11 @@ public static unsafe partial class Bootstrap
         string sourceDirectory = Path.GetFullPath(Path.GetDirectoryName(assemblyPath)
             ?? throw new InvalidDataException($"Assembly path '{assemblyPath}' has no parent directory."));
         string destinationDirectory = Path.GetFullPath(shadowDirectory);
+        // The directory can still hold the copy of an earlier process that had the same id. A file left over from it (say a
+        // deps.json the new build no longer has) would change the dependency fingerprint and turn every in-place update of
+        // this generation into a full reload.
+        if (Directory.Exists(destinationDirectory))
+            Directory.Delete(destinationDirectory, recursive: true);
         Directory.CreateDirectory(destinationDirectory);
         foreach (string sourcePath in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories))
         {

@@ -8,12 +8,17 @@ using System.ComponentModel;
 
 namespace Plasma.ScriptCompiler;
 
-internal sealed record BuildRequest(string Project, string Manifest, string Configuration, string Output);
-internal sealed record BuildResponse(bool Success, string Diagnostics, bool CanFallback = false);
+/// Evaluator is one of Evaluators: "sdk", "bundled" or "auto". The client resolves "auto" before sending, and fills in
+/// SdkVersion and SdkHost (the dotnet launcher) for "sdk". Forced records a PLASMA_CSHARP_COMPILER override. Release is
+/// a project export: always the bundled compiler, whatever is installed and whatever the override says.
+internal sealed record BuildRequest(string Project, string Manifest, string Configuration, string Output, string Evaluator = Evaluators.Auto,
+    string SdkVersion = "", string SdkHost = "", string Forced = "", bool Release = false);
+/// CompilerPath is the "C# compiler path: ..." line of the build that produced this response.
+internal sealed record BuildResponse(bool Success, string Diagnostics, bool CanFallback = false, string CompilerPath = "");
 
 internal static class Program
 {
-    private const int ProtocolVersion = 2;
+    private const int ProtocolVersion = 3;
     private static readonly Lazy<string> ToolIdentity = new(() =>
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -32,11 +37,28 @@ internal static class Program
         {
             if (args.Length == 2 && args[0] == "--serve")
                 return await Serve(args[1]);
+            if (args.Length == 3 && args[0] == "--vendor" && args[1] == "--project")
+            {
+                try { Console.WriteLine(Vendoring.Vendor(args[2])); return 0; }
+                catch (Exception exception) when (exception is NotSupportedException or InvalidDataException or IOException)
+                {
+                    Console.Error.WriteLine(exception.Message);
+                    return 1;
+                }
+            }
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (int i = 0; i + 1 < args.Length; i += 2)
-                values.Add(args[i], args[i + 1]);
-            var request = new BuildRequest(Path.GetFullPath(values["--project"]),
-                Path.GetFullPath(values["--manifest"]), values["--configuration"], Path.GetFullPath(values["--output"]));
+            bool release = false;
+            for (int i = 0; i < args.Length; ++i)
+            {
+                if (args[i] == "--release") { release = true; continue; }
+                if (i + 1 >= args.Length) throw new ArgumentException($"'{args[i]}' needs a value.");
+                values.Add(args[i], args[++i]);
+            }
+            string evaluator = values.GetValueOrDefault("--evaluator", Evaluators.Auto);
+            if (evaluator is not (Evaluators.Sdk or Evaluators.Bundled or Evaluators.Auto))
+                throw new ArgumentException($"Unknown --evaluator '{evaluator}'. Use sdk, bundled or auto.");
+            var request = Resolve(new BuildRequest(Path.GetFullPath(values["--project"]),
+                Path.GetFullPath(values["--manifest"]), values["--configuration"], Path.GetFullPath(values["--output"]), evaluator, Release: release));
             string identity = $"{ProtocolVersion}|{ToolIdentity.Value}|{AppContext.BaseDirectory}|{request.Project}|{request.Configuration}";
             string pipeName = "Plasma.CSharp." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..24];
             BuildResponse response = await Request(pipeName, request);
@@ -48,6 +70,31 @@ internal static class Program
             Console.Error.WriteLine($"C# compiler service failed: {exception.Message}");
             return 2;
         }
+    }
+
+    /// Settles "auto" and "sdk" in this client's environment: the server may have been started from another one.
+    internal static BuildRequest Resolve(BuildRequest request)
+    {
+        // A release build has one compiler path. Neither an installed SDK nor the override can change it.
+        if (request.Release)
+            return request with { Evaluator = Evaluators.Bundled, SdkVersion = string.Empty, SdkHost = string.Empty, Forced = string.Empty };
+
+        // PLASMA_CSHARP_COMPILER=sdk|bundled forces one path for "auto" requests: CI parity runs, reproducing an
+        // artist's bundled build on a machine that has the SDK, or stepping around a broken SDK install.
+        if (request.Evaluator == Evaluators.Auto && Environment.GetEnvironmentVariable("PLASMA_CSHARP_COMPILER") is { Length: > 0 } forced)
+        {
+            if (forced is not (Evaluators.Sdk or Evaluators.Bundled))
+                throw new ArgumentException($"PLASMA_CSHARP_COMPILER is '{forced}'; use sdk or bundled.");
+            request = request with { Evaluator = forced, Forced = forced };
+        }
+        if (request.Evaluator == Evaluators.Bundled)
+            return request;
+        SdkInfo? sdk = SdkLocator.Resolve(Path.GetDirectoryName(request.Project)!);
+        if (sdk is not null)
+            return request with { Evaluator = Evaluators.Sdk, SdkVersion = sdk.Version, SdkHost = sdk.Host };
+        if (request.Evaluator == Evaluators.Sdk)
+            throw new ProjectNotSupportedException($"The SDK compiler path was requested, but no usable .NET SDK ({SdkLocator.Floor} or a newer 10.0) was found.");
+        return request with { Evaluator = Evaluators.Bundled };
     }
 
     private static async Task<BuildResponse> Request(string name, BuildRequest request)
@@ -109,14 +156,24 @@ internal static class Program
         // Process.Start on Windows can inherit other inheritable handles in addition to the
         // redirected standard handles. In particular that keeps the native importer's capture
         // pipe alive. This child must inherit no handles at all.
-        string executable = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "dotnet.exe");
-        if (!File.Exists(executable)) executable = "dotnet.exe";
-        var command = new StringBuilder($"\"{executable}\" \"{assembly}\" --serve \"{pipe}\"");
+        //
+        // The staged server is the tool's own apphost, so no dotnet launcher (and no SDK) is needed. Its copy lives in
+        // %TEMP%, away from the runtime beside the package, so hand it this client's runtime through DOTNET_ROOT,
+        // which the apphost searches after its relative path. The environment block is inherited.
+        string apphost = Path.ChangeExtension(assembly, ".exe");
+        if (!File.Exists(apphost))
+            throw new FileNotFoundException("The staged C# compiler has no apphost.", apphost);
+        Environment.SetEnvironmentVariable("DOTNET_ROOT", RuntimeRoot());
+        var command = new StringBuilder($"\"{apphost}\" --serve \"{pipe}\"");
         var startup = new StartupInfo { Size = (uint)Marshal.SizeOf<StartupInfo>() };
         if (!CreateProcess(null, command, 0, 0, false, 0x08000000, 0, null, ref startup, out var process))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not start the detached C# compiler.");
         CloseHandle(process.Thread); CloseHandle(process.Process);
     }
+
+    /// The root of the .NET install running this process: shared/Microsoft.NETCore.App/&lt;version&gt;/ is three levels below it.
+    private static string RuntimeRoot() =>
+        Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
 
     private static string StageServer()
     {
@@ -173,6 +230,15 @@ internal static class Program
                         ?? throw new InvalidDataException("Invalid build request.");
                     BuildResponse response = session.Build(request);
                     await writer.WriteLineAsync(JsonSerializer.Serialize(response));
+                }
+                catch (NotSupportedException unsupported)
+                {
+                    // Not a fault: the project uses something this compiler path cannot build. The message names it,
+                    // and the session stays valid for the next request.
+                    try { await writer.WriteLineAsync(JsonSerializer.Serialize(new BuildResponse(false, unsupported.Message + "\n", CanFallback: true))); }
+                    catch (IOException) { }
+                    session.Dispose();
+                    session = new CompilerSession();
                 }
                 catch (Exception exception)
                 {

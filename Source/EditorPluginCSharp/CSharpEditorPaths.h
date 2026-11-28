@@ -3,6 +3,8 @@
 #include <EditorPluginCSharp/EditorPluginCSharpDLL.h>
 #include <Foundation/Strings/StringBuilder.h>
 
+struct plProcessOptions;
+
 /// \brief Where this plugin's C# payload lives.
 ///
 /// The payload - managed assemblies, tools, and the optional private .NET runtime - ships beside
@@ -18,4 +20,11 @@ struct PL_EDITORPLUGINCSHARP_DLL plCSharpEditorPaths
   /// defensive: a bundle with %LoadCopy{true} is loaded from a copy elsewhere, and that copy has
   /// no payload next to it.
   static plStringBuilder FindPayloadRoot();
+
+  /// \brief Points a CSharp/Tools apphost (compiler, inspector) at the bundled .NET runtime when it is installed.
+  ///
+  /// An apphost looks beside itself, then in DOTNET_ROOT, then at a registered install. The bundled runtime is in
+  /// neither the first nor the last place, so on a machine with no .NET installed the tools only start through this.
+  /// Without the bundled runtime, the registered install is used as before.
+  static void UseBundledRuntime(plProcessOptions& ref_options);
 };

@@ -3,6 +3,7 @@
 #include <EditorPluginCSharp/CSharpEditorPaths.h>
 #include <Foundation/Basics/Platform/Win/IncludeWindows.h>
 #include <Foundation/IO/OSFile.h>
+#include <Foundation/System/Process.h>
 #include <Foundation/Strings/StringConversion.h>
 
 namespace
@@ -60,4 +61,12 @@ plStringBuilder plCSharpEditorPaths::FindPayloadRoot()
   plStringBuilder sAppDir = plOSFile::GetApplicationDirectory();
   sAppDir.MakeCleanPath();
   return sAppDir;
+}
+
+void plCSharpEditorPaths::UseBundledRuntime(plProcessOptions& ref_options)
+{
+  plStringBuilder sDotNet = FindPayloadRoot();
+  sDotNet.AppendPath("DotNet");
+  if (plOSFile::ExistsDirectory(plStringBuilder(sDotNet, "/host/fxr")))
+    ref_options.AddEnvironmentVariable("DOTNET_ROOT", sDotNet);
 }

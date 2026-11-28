@@ -547,8 +547,8 @@ void plCSharpProjectAssetDocumentWindow::CheckSetup()
 
   const plStringBuilder sPayload = plCSharpEditorPaths::FindPayloadRoot();
   const char* files[] = {"CSharp/Plasma.ScriptCore.dll", "CSharp/Plasma.ManagedHost.dll",
-    "CSharp/Plasma.ManagedHost.runtimeconfig.json", "CSharp/Tools/Plasma.ScriptInspector.dll",
-    "CSharp/Tools/Plasma.ScriptCompiler.dll", "CSharp/M0Game/Plasma.Engine.Generator.dll"};
+    "CSharp/Plasma.ManagedHost.runtimeconfig.json", "CSharp/Tools/Plasma.ScriptInspector.exe",
+    "CSharp/Tools/Plasma.ScriptCompiler.exe", "CSharp/Tools/ref/version.txt", "CSharp/M0Game/Plasma.Engine.Generator.dll"};
 
   bool bMissingFiles = false;
   for (const char* szFile : files)
@@ -570,7 +570,8 @@ void plCSharpProjectAssetDocumentWindow::CheckSetup()
   if (bMissingFiles)
     AppendSetupOutput("\nSome package files are missing: reinstall plasma.csharp, or rebuild the package before installing it.");
 
-  AppendSetupOutput("\nThe engine checks native ABI compatibility when C# initializes; see the engine log for its selected runtime and any mismatch.\n\nChecking the project's .NET SDK...");
+  AppendSetupOutput("\nThe engine checks native ABI compatibility when C# initializes; see the engine log for its selected runtime and any mismatch.\n\n"
+                    "Checking for a .NET SDK (optional: without one, the bundled compiler builds the scripts)...");
 
   {
     PL_LOCK(m_SdkProbeMutex);
@@ -597,7 +598,8 @@ void plCSharpProjectAssetDocumentWindow::CheckSetup()
   if (m_pSdkProbe->Launch(options).Failed())
   {
     m_pSdkProbe.Clear();
-    AppendSetupOutput("Could not start dotnet. Install the .NET 10 SDK and make it available on PATH, then restart the editor.");
+    AppendSetupOutput("No .NET SDK found. Editor builds use the bundled compiler, which is all most projects need. Install the .NET 10 SDK "
+                      "for IDE support or for NuGet packages and project references (see Vendor C# dependencies).");
     m_pSetupControls->SetEnabled(m_uiCheckSetupButton, true);
     return;
   }
@@ -627,9 +629,10 @@ void plCSharpProjectAssetDocumentWindow::PollSdkProbe()
   sErrors.Trim();
 
   if (iExitCode == 0 && sOutput.StartsWith("10."))
-    AppendSetupOutput(plStringBuilder("SDK ready: ", sOutput));
+    AppendSetupOutput(plStringBuilder("SDK ", sOutput, ": editor builds use it (MSBuild evaluation, NuGet restore). Release builds always use the bundled compiler."));
   else
-    AppendSetupOutput(plStringBuilder("SDK unavailable or incompatible. Install a .NET 10 SDK accepted by the project's global.json.\n", sOutput, "\n", sErrors));
+    AppendSetupOutput(plStringBuilder("No usable .NET SDK (the project's global.json asks for 10.0.301 or a newer 10.0). Editor builds use the bundled compiler.\n",
+      sOutput, "\n", sErrors));
 
   m_pSetupControls->SetEnabled(m_uiCheckSetupButton, true);
 }
