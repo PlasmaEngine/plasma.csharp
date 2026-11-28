@@ -45,6 +45,44 @@ namespace
   constexpr const char* s_szScriptDocsItem = "    <AdditionalFiles Include=\"$([System.IO.Path]::GetDirectoryName($(PlasmaBindingManifest)))/PlasmaScriptDocs.json\" "
                                              "Condition=\"Exists('$([System.IO.Path]::GetDirectoryName($(PlasmaBindingManifest)))/PlasmaScriptDocs.json')\" />\n";
 
+  /// The C# language version every script project compiles with, on the SDK path and the bundled path alike.
+  constexpr const char* s_szLangVersionLine = "    <LangVersion>14.0</LangVersion>\n";
+  constexpr const char* s_szNetAnalyzersLine = "    <EnableNETAnalyzers>false</EnableNETAnalyzers>\n";
+
+  /// The "C# compiler path: ..." line a build reported, without its line break; empty when there is none.
+  plStringBuilder FindCompilerPathLine(plStringView sDiagnostics)
+  {
+    const char* szStart = sDiagnostics.FindSubString("C# compiler path:");
+    if (szStart == nullptr)
+      return {};
+    const plStringView rest(szStart, sDiagnostics.GetEndPointer());
+    const char* szEnd = rest.FindSubString("\n");
+    plStringBuilder line(plStringView(szStart, szEnd != nullptr ? szEnd : sDiagnostics.GetEndPointer()));
+    line.Trim("\r");
+    return line;
+  }
+
+  /// The SDK `dotnet build` resolves in sDirectory (which applies that directory's global.json).
+  bool QueryInstalledSdkVersion(plStringView sDirectory, plStringBuilder& out_sVersion)
+  {
+    plProcessOptions options;
+    options.m_sProcess = "dotnet";
+    options.AddArgument("--version");
+    options.m_sWorkingDirectory = sDirectory;
+    options.m_bHideConsoleWindow = true;
+    plMutex outputMutex;
+    options.m_onStdOut = [&](plStringView sText)
+    {
+      PL_LOCK(outputMutex);
+      out_sVersion.Append(sText);
+    };
+    plInt32 iReturnCode = -1;
+    if (plProcess::Execute(options, &iReturnCode).Failed() || iReturnCode != 0)
+      return false;
+    out_sVersion.Trim(" \t\r\n");
+    return !out_sVersion.IsEmpty();
+  }
+
   constexpr const char* s_szBrokenScriptDocsItem = "    <AdditionalFiles Include=\"$([System.IO.Path]::GetDirectoryName('$(PlasmaBindingManifest)'))/PlasmaScriptDocs.json\" "
                                                    "Condition=\"Exists('$([System.IO.Path]::GetDirectoryName('$(PlasmaBindingManifest)'))/PlasmaScriptDocs.json')\" />\n";
 } // namespace
@@ -462,8 +500,30 @@ namespace
       bChanged = true;
     }
 
-    if (contents.FindSubString("Plasma.Engine.Generator.csproj") == nullptr && !bChanged)
+    // Projects generated before the language version was pinned compile with whatever the installed SDK defaults to,
+    // and the SDK's analyzers then report warnings the bundled compiler never sees. A hand-written LangVersion is kept.
+    // Kept apart from bChanged: the migrations below are for projects that still build the generator from source.
+    bool bPinned = false;
+    if (contents.FindSubString("<LangVersion>") == nullptr && contents.FindSubString("    <TargetFramework>net10.0</TargetFramework>\n") != nullptr)
+    {
+      plStringBuilder pinned("    <TargetFramework>net10.0</TargetFramework>\n", s_szLangVersionLine);
+      if (contents.FindSubString("<EnableNETAnalyzers>") == nullptr)
+        pinned.Append(s_szNetAnalyzersLine);
+      contents.ReplaceAll("    <TargetFramework>net10.0</TargetFramework>\n", pinned);
+      bPinned = true;
+    }
+
+    const auto writeContents = [&]() -> plStatus
+    {
+      plDeferredFileWriter writer;
+      writer.SetOutput(sProjectFile);
+      if (writer.WriteBytes(contents.GetData(), contents.GetElementCount()).Failed() || writer.Close().Failed())
+        return plStatus(plFmt("Could not update generated C# project '{}'.", sProjectFile));
       return plStatus(PL_SUCCESS);
+    };
+
+    if (contents.FindSubString("Plasma.Engine.Generator.csproj") == nullptr && !bChanged)
+      return bPinned ? writeContents() : plStatus(PL_SUCCESS);
     if (contents.FindSubString("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>") != nullptr)
     {
       contents.ReplaceAll(
@@ -524,18 +584,10 @@ namespace
       bChanged = true;
     }
 
-    if (!bChanged)
+    if (!bChanged && !bPinned)
       return plStatus(PL_SUCCESS);
 
-    plDeferredFileWriter writer;
-    writer.SetOutput(sProjectFile);
-    if (writer.WriteBytes(contents.GetData(), contents.GetElementCount()).Failed() ||
-        writer.Close().Failed())
-    {
-      return plStatus(
-        plFmt("Could not update generated C# project '{}'.", sProjectFile));
-    }
-    return plStatus(PL_SUCCESS);
+    return writeContents();
   }
 
   plStatus OpenCSharpIDE(plStringView sProjectFile, plStringView sScriptFile = {}, plUInt32 uiLine = 0, plUInt32 uiColumn = 0)
@@ -1307,7 +1359,7 @@ plStatus plCSharpProjectAssetDocument::ExportBindingManifest(plStringView sBindi
 
 plStatus plCSharpProjectAssetDocument::RunProjectBuild(
   plStringView sProjectFile, plStringView sBindingManifest,
-  plStringView sOutputDirectory, plStringBuilder& out_sDiagnostics, bool bUseCli) const
+  plStringView sOutputDirectory, plStringBuilder& out_sDiagnostics, bool bUseCli, bool bRelease) const
 {
   // Every build funnels through here, whichever way it was started. The project file is generated
   // once and then kept, so one written before this plugin became a package still references the
@@ -1322,12 +1374,25 @@ plStatus plCSharpProjectAssetDocument::RunProjectBuild(
   plProcessOptions options;
   options.m_sProcess = "dotnet";
   const plStringView configuration = GetProperties()->m_sBuildConfiguration.IsEmpty() ? plStringView("Development") : GetProperties()->m_sBuildConfiguration.GetView();
+  // The compiler's own apphost runs on the runtime bundled beside the package (or an installed .NET 10 runtime), so the
+  // persistent compiler needs neither the dotnet launcher nor an SDK.
   plStringBuilder compiler = plCSharpEditorPaths::FindPayloadRoot();
-  compiler.AppendPath("CSharp/Tools/Plasma.ScriptCompiler.dll");
-  const bool bPersistentCompiler = !bUseCli && GetProperties()->m_bUsePersistentCompiler && configuration.IsEqual_NoCase("Development") && plOSFile::ExistsFile(compiler);
+  compiler.AppendPath("CSharp/Tools/Plasma.ScriptCompiler.exe");
+
+  // A release build has exactly one compiler: the bundled one. It never falls back to the SDK.
+  if (bRelease && !plOSFile::ExistsFile(compiler))
+    return plStatus(plFmt("Release builds compile C# with the bundled compiler, which is missing at '{}'. Repair or reinstall plasma.csharp.", compiler));
+
+  const bool bPersistentCompiler = bRelease || (!bUseCli && GetProperties()->m_bUsePersistentCompiler && configuration.IsEqual_NoCase("Development") && plOSFile::ExistsFile(compiler));
   if (bPersistentCompiler)
   {
-    options.AddArgument(compiler);
+    options.m_sProcess = compiler;
+    plCSharpEditorPaths::UseBundledRuntime(options);
+    // Editor builds use a usable installed SDK and fall back to the bundled compiler; release builds are bundled only.
+    options.AddArgument("--evaluator");
+    options.AddArgument(bRelease ? "bundled" : "auto");
+    if (bRelease)
+      options.AddArgument("--release");
     options.AddArgument("--project");
     options.AddArgument(sProjectFile);
     options.AddArgument("--manifest");
@@ -1368,14 +1433,36 @@ plStatus plCSharpProjectAssetDocument::RunProjectBuild(
 
   plInt32 iReturnCode = -1;
   if (plProcess::Execute(options, &iReturnCode).Failed())
-    return plStatus("Failed to start 'dotnet build'. Install the pinned .NET 10 SDK and ensure dotnet is on PATH.");
+  {
+    if (bPersistentCompiler)
+      return plStatus(plFmt("Failed to start the C# compiler '{}'. Repair or reinstall plasma.csharp, and install its bundled .NET runtime component or the .NET 10 Runtime.", compiler));
+    return plStatus("Failed to start 'dotnet build'. This project needs the .NET 10 SDK (10.0.301 or newer); install it and make sure dotnet is on PATH.");
+  }
+  if (bRelease && iReturnCode == 2)
+  {
+    return plStatus(plFmt("The bundled C# compiler cannot build this project for a release, and release builds never use the .NET SDK. {}",
+      "Vendor the project's NuGet packages and project references (Vendor C# dependencies) and remove anything the log names as SDK-only."));
+  }
   if (bPersistentCompiler && iReturnCode == 2)
   {
     out_sDiagnostics.Append("\nPersistent compilation is unavailable for these project inputs. Using the standard build.\n");
     return RunProjectBuild(sProjectFile, sBindingManifest, sOutputDirectory, out_sDiagnostics, true);
   }
+
+  // Every build states which compiler path produced it, so a works-on-my-machine difference shows in the log. The
+  // persistent compiler writes the line itself; for the standard build it is the installed SDK by definition.
+  if (!bPersistentCompiler)
+  {
+    plStringBuilder sdkVersion;
+    plStringBuilder line("C# compiler path: SDK ", QueryInstalledSdkVersion(options.m_sWorkingDirectory, sdkVersion) ? sdkVersion.GetView() : plStringView("(unknown)"),
+      " | dotnet build | LangVersion pinned by the project\n");
+    out_sDiagnostics.Prepend(line);
+  }
+  if (const plStringBuilder compilerPath = FindCompilerPathLine(out_sDiagnostics); !compilerPath.IsEmpty())
+    plLog::Info("{}", compilerPath);
+
   if (iReturnCode != 0)
-    return plStatus(plFmt("'dotnet build' failed with exit code {}.", iReturnCode));
+    return plStatus(bPersistentCompiler ? plFmt("The C# compiler reported errors (exit code {}).", iReturnCode) : plFmt("'dotnet build' failed with exit code {}.", iReturnCode));
 
   return plStatus(PL_SUCCESS);
 }
@@ -1465,16 +1552,17 @@ plStatus plCSharpProjectAssetDocument::RunInspector(
   // plugin lives in the package store rather than next to the editor executable, and the payload
   // travels with it.
   plStringBuilder inspector = plCSharpEditorPaths::FindPayloadRoot();
-  inspector.AppendPath("CSharp/Tools/Plasma.ScriptInspector.dll");
+  inspector.AppendPath("CSharp/Tools/Plasma.ScriptInspector.exe");
 
   if (!plOSFile::ExistsFile(inspector))
   {
     return plStatus(plFmt("The packaged C# descriptor inspector is missing at '{}'. Repair or reinstall plasma.csharp.", inspector));
   }
 
+  // The inspector's apphost finds the bundled runtime beside the package, so it does not need the dotnet launcher.
   plProcessOptions options;
-  options.m_sProcess = "dotnet";
-  options.AddArgument(inspector);
+  options.m_sProcess = inspector;
+  plCSharpEditorPaths::UseBundledRuntime(options);
   options.AddArgument("--assembly");
   options.AddArgument(sEntryAssembly);
   options.AddArgument("--output");
@@ -1732,6 +1820,10 @@ plStatus plCSharpProjectAssetDocument::CreateInitialProject()
   projectXml.Append("<Project Sdk=\"Microsoft.NET.Sdk\">\n");
   projectXml.Append("  <PropertyGroup>\n");
   projectXml.Append("    <TargetFramework>net10.0</TargetFramework>\n");
+  // Pinned so the SDK and the bundled compiler parse scripts the same way, whatever SDK is installed. The SDK's
+  // code-quality analyzers are off because the bundled compiler does not ship them: both paths run the same analyzers.
+  projectXml.Append(s_szLangVersionLine);
+  projectXml.Append(s_szNetAnalyzersLine);
   projectXml.Append("    <Configurations>Development;Shipping</Configurations>\n");
   projectXml.Append("    <Configuration>Development</Configuration>\n");
   projectXml.Append("    <ImplicitUsings>enable</ImplicitUsings>\n");
@@ -1977,8 +2069,9 @@ plTransformStatus plCSharpProjectAssetDocument::InternalTransformAsset(const cha
   {
     plLog::Info("Compiling {} C# source file(s) in the '{}' configuration...", sourceFiles.GetCount(),
       GetProperties()->m_sBuildConfiguration.IsEmpty() ? plStringView("Development") : GetProperties()->m_sBuildConfiguration.GetView());
+    const bool bRelease = (transformFlags.GetValue() & g_uiCSharpReleaseBuildTransformBit) != 0;
     status = RunProjectBuild(
-      projectFile, bindingManifest, stagingDirectory, diagnostics);
+      projectFile, bindingManifest, stagingDirectory, diagnostics, false, bRelease);
   }
   stage("build");
 
@@ -2465,6 +2558,47 @@ plStatus plCSharpProjectAssetDocument::QueueBuildProject()
   plAssetCurator::GetSingleton()->NotifyOfAssetChange(GetGuid());
   plEditorUiServices::ShowGlobalStatusBarMessage("C# build queued. Previous successful code remains available.");
   return plStatus(PL_SUCCESS);
+}
+
+plStatus plCSharpProjectAssetDocument::VendorDependencies()
+{
+  plStringBuilder projectFile;
+  PL_SUCCEED_OR_RETURN(ResolveProjectFile(projectFile));
+
+  plStringBuilder compiler = plCSharpEditorPaths::FindPayloadRoot();
+  compiler.AppendPath("CSharp/Tools/Plasma.ScriptCompiler.exe");
+  if (!plOSFile::ExistsFile(compiler))
+    return plStatus(plFmt("The C# compiler is missing at '{}'. Repair or reinstall plasma.csharp.", compiler));
+
+  plProcessOptions options;
+  options.m_sProcess = compiler;
+  plCSharpEditorPaths::UseBundledRuntime(options);
+  options.AddArgument("--vendor");
+  options.AddArgument("--project");
+  options.AddArgument(projectFile);
+  options.m_sWorkingDirectory = plPathUtils::GetFileDirectory(projectFile);
+  options.m_bHideConsoleWindow = true;
+
+  plStringBuilder output;
+  plMutex outputMutex;
+  options.m_onStdOut = [&](plStringView sText)
+  {
+    PL_LOCK(outputMutex);
+    output.Append(sText);
+  };
+  options.m_onStdError = options.m_onStdOut;
+
+  plEditorUiServices::ShowGlobalStatusBarMessage("Vendoring C# dependencies...");
+  plInt32 iReturnCode = -1;
+  if (plProcess::Execute(options, &iReturnCode).Failed())
+    return plStatus(plFmt("Failed to start the C# compiler '{}'.", compiler));
+  output.Trim(" \t\r\n");
+  if (iReturnCode != 0)
+    return plStatus(plFmt("Vendoring the C# dependencies failed:\n{}", output));
+
+  plLog::Info("{}", output);
+  plEditorUiServices::ShowGlobalStatusBarMessage("C# dependencies vendored into Libraries/. Commit that folder with the project.");
+  return QueueBuildProject();
 }
 
 plTransformStatus plCSharpProjectAssetDocument::BuildProject()

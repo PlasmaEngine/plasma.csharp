@@ -7,6 +7,11 @@
 class plObjectCommandAccessor;
 class plExposedParameters;
 
+/// plTransformFlags::ReleaseBuild and plAssetDocumentFlags::RebuildForRelease, read and written by value so the package also
+/// builds against engines that predate them. Such an engine never sets the release bit and ignores the asset flag.
+constexpr plUInt8 g_uiCSharpReleaseBuildTransformBit = PL_BIT(3);
+constexpr plUInt8 g_uiCSharpRebuildForReleaseAssetBit = PL_BIT(7);
+
 class PL_EDITORPLUGINCSHARP_DLL plCSharpProjectAssetMetaData : public plReflectedClass
 {
   PL_ADD_DYNAMIC_REFLECTION(plCSharpProjectAssetMetaData, plReflectedClass);
@@ -55,6 +60,10 @@ public:
 
   plTransformStatus BuildProject();
   plStatus QueueBuildProject();
+  /// \brief Copies the project's restored NuGet packages and built project references into Libraries/ and records them
+  /// in Libraries/vendor.lock.json, so the bundled compiler can build the project and a release can ship it.
+  /// Needs the .NET SDK (it restores and builds with it); the machines that only compile afterwards do not.
+  plStatus VendorDependencies();
   void OpenProject();
   void OpenScript();
   void OpenScript(plStringView sScriptFile);
@@ -97,8 +106,10 @@ private:
   plStatus ResolveSourceRoot(plStringView sProjectFile, plStringBuilder& out_sSourceRoot) const;
   plStatus ResolveBindingManifest(plStringView sProjectFile, plStringBuilder& out_sBindingManifest) const;
   plStatus ExportBindingManifest(plStringView sBindingManifest, plUInt64& out_uiSchemaHash) const;
+  /// \a bRelease builds for a project export: always the bundled, pinned compiler, whatever SDK is installed and
+  /// whatever PLASMA_CSHARP_COMPILER says, and never the `dotnet build` fallback.
   plStatus RunProjectBuild(plStringView sProjectFile, plStringView sBindingManifest,
-    plStringView sOutputDirectory, plStringBuilder& out_sDiagnostics, bool bUseCli = false) const;
+    plStringView sOutputDirectory, plStringBuilder& out_sDiagnostics, bool bUseCli = false, bool bRelease = false) const;
   /// Resolves the built assembly. \a sCachedTargetFileName short-circuits the MSBuild property query
   /// when the project file has not changed since it produced that name.
   plStatus FindEntryAssembly(plStringView sProjectFile, plStringView sOutputDirectory,

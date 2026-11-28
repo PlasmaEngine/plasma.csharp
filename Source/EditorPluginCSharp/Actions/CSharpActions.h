@@ -17,6 +17,7 @@ public:
   static plActionDescriptorHandle s_hOpenProject;
   static plActionDescriptorHandle s_hOpenScript;
   static plActionDescriptorHandle s_hCreateScript;
+  static plActionDescriptorHandle s_hVendorDependencies;
 };
 
 class PL_EDITORPLUGINCSHARP_DLL plCSharpAction : public plButtonAction
@@ -30,6 +31,7 @@ public:
     OpenProject,
     OpenScript,
     CreateScript,
+    VendorDependencies,
   };
 
   plCSharpAction(const plActionContext& context, const char* szName, ActionType type);

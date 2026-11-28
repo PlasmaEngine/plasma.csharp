@@ -427,6 +427,9 @@ plCSharpProjectAssetManager::plCSharpProjectAssetManager()
   m_DocTypeDesc.m_pManager = this;
   m_DocTypeDesc.m_sResourceFileExtension = "plBinCSharpProject";
   m_DocTypeDesc.m_AssetDocumentFlags = plAssetDocumentFlags::AutoTransformOnSave;
+  // An export rebuilds the scripts even when they are up to date: the editor may have built them with the installed
+  // SDK, and every release build compiles with the bundled, pinned compiler.
+  m_DocTypeDesc.m_AssetDocumentFlags.SetValue(m_DocTypeDesc.m_AssetDocumentFlags.GetValue() | g_uiCSharpRebuildForReleaseAssetBit);
   m_DocTypeDesc.m_bVisibleInAssetBrowser = false;
 
   m_ClassTypeDesc.m_sDocumentTypeName = "C# Script Class";

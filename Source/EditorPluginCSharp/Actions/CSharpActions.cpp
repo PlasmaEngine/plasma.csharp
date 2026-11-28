@@ -15,6 +15,7 @@ plActionDescriptorHandle plCSharpActions::s_hBuild;
 plActionDescriptorHandle plCSharpActions::s_hOpenProject;
 plActionDescriptorHandle plCSharpActions::s_hOpenScript;
 plActionDescriptorHandle plCSharpActions::s_hCreateScript;
+plActionDescriptorHandle plCSharpActions::s_hVendorDependencies;
 
 void plCSharpActions::RegisterActions()
 {
@@ -27,6 +28,8 @@ void plCSharpActions::RegisterActions()
     "CSharp.OpenScript", plActionScope::Document, "C#", "", plCSharpAction, plCSharpAction::ActionType::OpenScript);
   s_hCreateScript = PL_REGISTER_ACTION_1(
     "CSharp.CreateScript", plActionScope::Document, "C#", "", plCSharpAction, plCSharpAction::ActionType::CreateScript);
+  s_hVendorDependencies = PL_REGISTER_ACTION_1(
+    "CSharp.VendorDependencies", plActionScope::Document, "C#", "", plCSharpAction, plCSharpAction::ActionType::VendorDependencies);
 }
 
 void plCSharpActions::UnregisterActions()
@@ -36,6 +39,7 @@ void plCSharpActions::UnregisterActions()
   plActionManager::UnregisterAction(s_hOpenProject);
   plActionManager::UnregisterAction(s_hOpenScript);
   plActionManager::UnregisterAction(s_hCreateScript);
+  plActionManager::UnregisterAction(s_hVendorDependencies);
 }
 
 void plCSharpActions::MapActions(plStringView sMapping, plStringView sPath)
@@ -48,6 +52,7 @@ void plCSharpActions::MapActions(plStringView sMapping, plStringView sPath)
   pMap->MapAction(s_hCreateScript, sPath, "CSharpCategory", 2.0f);
   pMap->MapAction(s_hOpenScript, sPath, "CSharpCategory", 3.0f);
   pMap->MapAction(s_hOpenProject, sPath, "CSharpCategory", 4.0f);
+  pMap->MapAction(s_hVendorDependencies, sPath, "CSharpCategory", 5.0f);
 }
 
 plCSharpAction::plCSharpAction(const plActionContext& context, const char* szName, ActionType type)
@@ -66,6 +71,9 @@ plCSharpAction::plCSharpAction(const plActionContext& context, const char* szNam
       break;
     case ActionType::CreateScript:
       SetIconPath(":/GuiFoundation/Icons/Add.svg");
+      break;
+    case ActionType::VendorDependencies:
+      SetIconPath(":/GuiFoundation/Icons/Import.svg");
       break;
   }
 }
@@ -92,5 +100,12 @@ void plCSharpAction::Execute(const plVariant& value)
     case ActionType::CreateScript:
       m_pDocument->CreateScript();
       break;
+    case ActionType::VendorDependencies:
+    {
+      const plStatus status = m_pDocument->VendorDependencies();
+      if (status.Failed())
+        plLog::Error("{}", status.m_sMessage);
+      break;
+    }
   }
 }

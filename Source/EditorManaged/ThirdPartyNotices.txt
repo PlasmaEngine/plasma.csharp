@@ -1,0 +1,46 @@
+plasma.csharp - third-party components shipped in CSharp/Tools and DotNet
+=========================================================================
+
+The C# compiler tools and the optional bundled runtime redistribute the following .NET Foundation components.
+Each is licensed under the MIT license reproduced at the end of this file. Their own notice files ship beside them:
+CSharp/Tools/ref/LICENSE.TXT and THIRD-PARTY-NOTICES.TXT (reference assemblies), and DotNet/LICENSE.TXT and
+THIRD-PARTY-NOTICES.TXT (runtime).
+
+* Roslyn - Microsoft.CodeAnalysis and Microsoft.CodeAnalysis.CSharp 5.9.0
+  https://github.com/dotnet/roslyn
+  Copyright (c) .NET Foundation and Contributors
+
+* .NET reference assemblies and framework source generators - Microsoft.NETCore.App.Ref 10.0.10
+  https://github.com/dotnet/runtime
+  Copyright (c) .NET Foundation and Contributors
+
+* .NET runtime - Microsoft.NETCore.App 10.0.10 and hostfxr (optional "Bundled .NET 10 runtime" component)
+  https://github.com/dotnet/runtime
+  Copyright (c) .NET Foundation and Contributors
+
+Packages vendored into a game project's Libraries/ folder by "Vendor C# dependencies" are not part of this package.
+Their licences are recorded in that project's Libraries/vendor.lock.json, and licence files are copied beside them.
+
+The MIT License (MIT)
+
+Copyright (c) .NET Foundation and Contributors
+
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

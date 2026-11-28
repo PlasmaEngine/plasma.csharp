@@ -96,7 +96,7 @@ internal static unsafe class Program
             // Skip one import, then apply its delta together with the next one.
             if (i == 6) continue;
             ulong updated = Update(updates, Path.Combine(request(i).Output, "BrickBreaker.dll"));
-            Check(updated == generation, "Generation identity retained");
+            Check(updated == generation, "Generation identity retained: " + LastError(api));
             Check(api.InvokeMethod(instanceId, (ulong)ScriptLifecycleMethod.OnActivated, null, 0, &value) == CSharpStatus.Success, "Updated cached lifecycle delegate");
             expected += i;
             Check((double)accumulator.GetValue(script)! == expected, "Private accumulator retained");
@@ -167,6 +167,7 @@ internal static unsafe class Program
             bool full = updated == 0;
             if (full)
             {
+                Console.WriteLine($"Full reload at stress edit {increment - 14}: {LastError(api)}");
                 CSharpBuffer previous = default;
                 Check(stateApi->Capture(candidate, &previous) == CSharpStatus.Success, "Stress state capture");
                 try
@@ -283,4 +284,14 @@ internal static unsafe class Program
         return generation;
     }
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+
+    /// The host's last error: why it took a full reload instead of an in-place update.
+    private static string LastError(ManagedApiV1 api)
+    {
+        CSharpBuffer buffer = default;
+        if (api.GetLastError(&buffer) != CSharpStatus.Success) return "(no last error)";
+        string text = Encoding.UTF8.GetString((byte*)buffer.Data, (int)buffer.Size);
+        _ = api.FreeBuffer(&buffer);
+        return text;
+    }
 }
