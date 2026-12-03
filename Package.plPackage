@@ -12,7 +12,7 @@ PackageInfo
 	// Version starts at 1.0.0 rather than inheriting an engine version: this package
 	// versions on its own changes from now on, not on the engine's.
 	string %Id{"plasma.csharp"}
-	string %Version{"1.5.0"}
+	string %Version{"1.5.1"}
 	string %Publisher{"PlasmaTechnology"}
 	string %License{"MIT"}
 	string %Homepage{"https://plasmagameengine.com"}
@@ -38,7 +38,9 @@ The .NET runtime itself is an optional component. Install it and the package is 
 	// The managed payload is a build output, so it is matched by glob rather than
 	// enumerated - listing each assembly would go stale the first time one is added.
 	// This list is what a game export copies: CSharp/Tools (the compiler) and
-	// CSharp/M0Game (the generator and test game) are editor-only and stay out.
+	// CSharp/M0Game (the generator and test game) are editor-only and stay out of it.
+	// They ship in the editor component instead, because every script project
+	// references the generator and builds with the bundled compiler.
 	// DotNet is deliberately NOT here: it is its own optional component below.
 	string %EditorPlugins{"plEditorPluginCSharp"}
 	string %EditorEnginePlugins{}
@@ -52,7 +54,12 @@ The .NET runtime itself is an optional component. Install it and the package is 
 	// ---- components -----------------------------------------------------------
 	Component { string %Name{"manifest"} string %Platform{"any"} }
 	Component { string %Name{"runtime-win64"} string %Platform{"win64"} }
-	Component { string %Name{"editor-win64"} string %Platform{"win64"} }
+	Component
+	{
+		string %Name{"editor-win64"}
+		string %Platform{"win64"}
+		string %Path{"Bin/Windows_x64_Development/CSharp/Tools", "Bin/Windows_x64_Development/CSharp/M0Game"}
+	}
 	// The editor plugin's icons, found under their ids (":/AssetIcons/CSharp.svg") in EditorIcons.
 	Component { string %Name{"assets"} string %Platform{"any"} string %Path{"EditorIcons"} }
 	Component { string %Name{"icon"} string %Platform{"any"} }
