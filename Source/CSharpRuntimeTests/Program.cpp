@@ -5,10 +5,12 @@
 #include <CSharpPlugin/Runtime/CSharpObjectRegistry.h>
 #include <Core/Scripting/ScriptWorldModule.h>
 #include <Core/Scripting/ScriptComponent.h>
+#include <Core/Scripting/ScriptReloadReport.h>
 #include <Core/World/World.h>
 #include <Core/Scripting/ScriptAttributes.h>
 #include <Core/World/Component.h>
 #include <Foundation/Application/Application.h>
+#include <Foundation/Basics/Platform/Win/IncludeWindows.h>
 #include <Foundation/Configuration/Startup.h>
 #include <Foundation/Logging/ConsoleWriter.h>
 #include <Foundation/IO/JSONReader.h>
@@ -265,6 +267,161 @@ namespace
     plLog::Success("PASS: handle registry pruning, world-bound reflected handles and forgotten handle lists.");
     return PL_SUCCESS;
   }
+
+  /// End-to-end native test of CoreCLR lifecycle hooks, D4 OnCodeLoaded rollback,
+  /// 100 Play-mode static-cleanup cycles, and C-LEAK-WARN diagnostics via plScriptReloadReports.
+  plResult TestCoreClrLifecycle(plCSharpProjectRuntime& runtime)
+  {
+    plStringBuilder m0Dir = plOSFile::GetApplicationDirectory();
+    m0Dir.AppendPath("CSharp/M0Game");
+    m0Dir.MakeCleanPath();
+    plStringBuilder m0Dll = m0Dir;
+    m0Dll.AppendPath("Plasma.ManagedM0Game.dll");
+    PL_SUCCEED_OR_RETURN(Require(plOSFile::ExistsFile(m0Dll), "Locate Plasma.ManagedM0Game.dll for lifecycle tests"));
+
+    plStringBuilder tempRoot = plOSFile::GetTempDataFolder("PlasmaEngine/CSharp/LifecycleRuntimeTests");
+    tempRoot.AppendFormat("/run_{}", plTime::Now().GetNanoseconds());
+    tempRoot.MakeCleanPath();
+    PL_SCOPE_EXIT(plOSFile::DeleteFolder(tempRoot).IgnoreResult(););
+
+    auto makeVariantDir = [&](plStringView sName, plStringView sStamp, plStringBuilder& out_dll) -> plResult
+    {
+      plStringBuilder dir = tempRoot;
+      dir.AppendPath(sName);
+      PL_SUCCEED_OR_RETURN(plOSFile::CopyFolder(m0Dir, dir));
+      plStringBuilder stampFile = dir;
+      stampFile.AppendPath("variant.json");
+      plOSFile f;
+      PL_SUCCEED_OR_RETURN(f.Open(stampFile, plFileOpenMode::Write));
+      PL_SUCCEED_OR_RETURN(f.Write(sStamp.GetStartPointer(), sStamp.GetElementCount()));
+      f.Close();
+      out_dll = dir;
+      out_dll.AppendPath("Plasma.ManagedM0Game.dll");
+      return PL_SUCCESS;
+    };
+
+    plStringBuilder dllA, dllB, dllBad, dllLeak;
+    PL_SUCCEED_OR_RETURN(makeVariantDir("genA", "{\"v\":1}", dllA));
+    PL_SUCCEED_OR_RETURN(makeVariantDir("genB", "{\"v\":2}", dllB));
+    PL_SUCCEED_OR_RETURN(makeVariantDir("genBad", "{\"v\":3}", dllBad));
+    PL_SUCCEED_OR_RETURN(makeVariantDir("genLeak", "{\"v\":4}", dllLeak));
+
+    struct TraceCapture
+    {
+      plDynamicArray<plString> m_Traces;
+      void OnLog(const plLoggingEventData& e)
+      {
+        if (const char* szPos = e.m_sText.FindSubString("LIFECYCLE:"))
+        {
+          m_Traces.PushBack(plStringView(szPos + 10, e.m_sText.GetEndPointer()));
+        }
+      }
+    };
+
+    TraceCapture traceCapture;
+    plDynamicArray<plString>& traces = traceCapture.m_Traces;
+    plEventSubscriptionID logSub = plGlobalLog::AddLogWriter(plMakeDelegate(&TraceCapture::OnLog, &traceCapture));
+    PL_SCOPE_EXIT(plGlobalLog::RemoveLogWriter(logSub););
+
+    plDynamicArray<plScriptReloadReport> reports;
+    plEventSubscriptionID reportSub = plScriptReloadReports::s_Events.AddEventHandler(
+      [&](const plScriptReloadReport& r)
+      {
+        reports.PushBack(r);
+      });
+    PL_SCOPE_EXIT(plScriptReloadReports::s_Events.RemoveEventHandler(reportSub););
+
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_TRACE", "1");
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_THROW_LOAD", nullptr);
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_PIN_LEAK", nullptr);
+    PL_SCOPE_EXIT(
+      SetEnvironmentVariableA("PLASMA_LIFECYCLE_TRACE", nullptr);
+      SetEnvironmentVariableA("PLASMA_LIFECYCLE_THROW_LOAD", nullptr);
+      SetEnvironmentVariableA("PLASMA_LIFECYCLE_PIN_LEAK", nullptr););
+
+    plCSharpGenerationLease leaseA, leaseB, leaseBad, leaseLeak;
+    PL_SCOPE_EXIT(
+      runtime.ReleaseGeneration(leaseA);
+      runtime.ReleaseGeneration(leaseB);
+      runtime.ReleaseGeneration(leaseBad);
+      runtime.ReleaseGeneration(leaseLeak););
+
+    plString descriptor;
+    // 1. Initial load: [OnCodeLoaded] -> FlushPendingCodeInitializing -> [OnCodeInitializing].
+    traces.Clear();
+    PL_SUCCEED_OR_RETURN(runtime.AcquireGeneration(dllA, {}, leaseA, descriptor));
+    PL_SUCCEED_OR_RETURN(Require(traces.GetCount() == 1 && traces[0] == "Loaded", "genA fired [OnCodeLoaded]"));
+    runtime.FlushPendingCodeInitializing();
+    PL_SUCCEED_OR_RETURN(Require(traces.GetCount() == 2 && traces[1] == "Initializing", "genA fired [OnCodeInitializing]"));
+
+    // 2. D4: Throwing [OnCodeLoaded] aborts genBad, reports C-HOOK-LOAD, and keeps genA running untouched.
+    traces.Clear();
+    reports.Clear();
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_THROW_LOAD", "1");
+    const plResult badResult = runtime.AcquireGeneration(dllBad, {}, leaseBad, descriptor);
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_THROW_LOAD", nullptr);
+    PL_SUCCEED_OR_RETURN(Require(badResult.Failed(), "Throwing [OnCodeLoaded] aborted new generation"));
+    bool bSawHookLoadReport = false;
+    for (const plScriptReloadReport& r : reports)
+    {
+      if (r.m_sCode == "C-HOOK-LOAD")
+        bSawHookLoadReport = true;
+    }
+    PL_SUCCEED_OR_RETURN(Require(bSawHookLoadReport, "C-HOOK-LOAD reported via plScriptReloadReports"));
+    PL_SUCCEED_OR_RETURN(Require(traces.IsEmpty(), "Previous generation genA was NOT deinitialized when genBad aborted"));
+
+    // 3. Replacement load: genB [OnCodeLoaded] -> genA [OnCodeDeinitializing] -> genB [OnCodeInitializing] -> genA [OnCodeUnloading].
+    traces.Clear();
+    PL_SUCCEED_OR_RETURN(runtime.AcquireGeneration(dllB, {}, leaseB, descriptor));
+    runtime.FlushPendingCodeInitializing();
+    runtime.ReleaseGeneration(leaseA);
+    PL_SUCCEED_OR_RETURN(Require(traces.GetCount() == 4 &&
+      traces[0] == "Loaded" &&
+      traces[1] == "Deinitializing" &&
+      traces[2] == "Initializing" &&
+      traces[3] == "Unloading",
+      "Exact reload lifecycle ordering: Loaded -> Deinitializing -> Initializing -> Unloading"));
+
+    // 4. 100 Play Enter/Exit cycles verify [AutoStaticsCleanup] every cycle and measure latency.
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_TRACE", nullptr);
+    reports.Clear();
+    // Warm up JIT once.
+    runtime.NotifyPlayModeEntering();
+    runtime.NotifyPlayModeExiting();
+    const plTime playStart = plTime::Now();
+    for (plUInt32 i = 0; i < 100; ++i)
+    {
+      runtime.NotifyPlayModeEntering();
+      runtime.NotifyPlayModeExiting();
+    }
+    const double fAvgMs = (plTime::Now() - playStart).GetMilliseconds() / 200.0;
+    plLog::Info("Play-mode static cleanup + hooks average: {} ms/transition (native events: {})",
+      plArgF(fAvgMs, 4), runtime.IsUsingNativePlayModeEvents() ? "plScriptPlayModeEvents" : "plGlobalEvent fallback");
+    PL_SUCCEED_OR_RETURN(Require(reports.IsEmpty(), "100 Play Enter/Exit cycles produced zero static-reset or hook errors"));
+
+    runtime.ReleaseGeneration(leaseB);
+    PL_SUCCEED_OR_RETURN(Require(runtime.PollLeakDiagnostics(true, 0.0, 1) == 0, "Clean generations unloaded with 0 overdue ALCs"));
+
+    // 5. Intentional GCHandle leak triggers C-LEAK-WARN through plScriptReloadReports.
+    reports.Clear();
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_PIN_LEAK", "1");
+    PL_SUCCEED_OR_RETURN(runtime.AcquireGeneration(dllLeak, {}, leaseLeak, descriptor));
+    SetEnvironmentVariableA("PLASMA_LIFECYCLE_PIN_LEAK", nullptr);
+    runtime.ReleaseGeneration(leaseLeak);
+    runtime.PollLeakDiagnostics(true, 0.0, 2);
+    const plUInt32 uiOverdue = runtime.PollLeakDiagnostics(true, 0.0, 2);
+    PL_SUCCEED_OR_RETURN(Require(uiOverdue >= 1, "Intentional GCHandle leak detected after 2 sweeps"));
+    bool bSawLeakWarn = false;
+    for (const plScriptReloadReport& r : reports)
+    {
+      if (r.m_sCode == "C-LEAK-WARN")
+        bSawLeakWarn = true;
+    }
+    PL_SUCCEED_OR_RETURN(Require(bSawLeakWarn, "C-LEAK-WARN emitted through plScriptReloadReports::s_Events"));
+
+    plLog::Success("PASS: CoreCLR lifecycle ordering, C-HOOK-LOAD rollback, 100 Play-mode static-cleanup cycles, and C-LEAK-WARN diagnostics.");
+    return PL_SUCCESS;
+  }
 }
 
 class plCSharpRuntimeTests : public plApplication
@@ -292,6 +449,15 @@ public:
     if (plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-registryOnly"))
       return PL_SUCCESS;
 
+    if (plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-lifecycleOnly"))
+    {
+      plCSharpHost host;
+      auto& runtime = plCSharpProjectRuntime::GetSingleton();
+      runtime.StartupLifecycleSubscriptions();
+      PL_SCOPE_EXIT(runtime.ShutdownLifecycleSubscriptions(););
+      return TestCoreClrLifecycle(runtime);
+    }
+
     const plString root = plCommandLineUtils::GetGlobalInstance()->GetStringOption("-fixture");
     PL_SUCCEED_OR_RETURN(Require(!root.IsEmpty(), "Specify the managed BrickBreaker fixture with -fixture"));
     plCSharpHost host;
@@ -299,6 +465,8 @@ public:
     PL_SUCCEED_OR_RETURN(host.RunM0StressTest(10));
     const plCSharpManagedApiV1* api = host.GetManagedApi();
     auto& runtime = plCSharpProjectRuntime::GetSingleton();
+    runtime.StartupLifecycleSubscriptions();
+    PL_SCOPE_EXIT(runtime.ShutdownLifecycleSubscriptions(););
     plCSharpGenerationLease original, second, skipped, replacement;
     plUInt64 oldInstance = 0, newInstance = 0;
     PL_SCOPE_EXIT(
@@ -409,7 +577,10 @@ public:
     api->m_FreeBuffer(&manifest);
     runtime.ReleaseGeneration(skipped);
     PL_SUCCEED_OR_RETURN(Require(api->m_GetGenerationDescriptor(previousGeneration, &manifest) == plCSharpStatus::GenerationNotFound, "Last lease retired its context"));
-    plLog::Success("PASS: native .NET host, 10 M0 cycles, in-place updates, skipped imports, full reload state migration and generation lease retirement.");
+    api->m_DestroyInstance(newInstance); newInstance = 0;
+    runtime.ReleaseGeneration(replacement);
+    PL_SUCCEED_OR_RETURN(TestCoreClrLifecycle(runtime));
+    plLog::Success("PASS: native .NET host, 10 M0 cycles, in-place updates, skipped imports, full reload state migration, generation lease retirement, and CoreCLR lifecycle.");
     return PL_SUCCESS;
   }
 };

@@ -70,6 +70,23 @@ Old generations retire through weak references and deferred checks. Resource loa
 
 An unhandled Update exception pauses Update for that instance and logs its source/context. A successful code revision, reactivation callback or exposed-parameter change allows another attempt. Other lifecycle and message failures retain their existing reporting behavior.
 
+## Assembly lifecycle hooks, static cleanup, and leak diagnostics
+
+To match CoreCLR's fast Play-mode entry without reloading assemblies on every Play click, `plasma.csharp` provides compile-time static cleanup and six assembly-level lifecycle attributes in the `Plasma` namespace:
+
+- **Static cleanup (`[AutoStaticsCleanup]` / `[NoAutoStaticsCleanup]`)**: Apply `[AutoStaticsCleanup]` to a `partial` class/struct, individual `static` fields/properties/events, or `[assembly: AutoStaticsCleanup]` at the assembly level (with `[NoAutoStaticsCleanup]` opt-outs). By default (`AutoStaticsCleanupTiming.EnterAndExit`), the source generator emits a zero-reflection reset routine that restores field initializers, clears `readonly` collections exposing `.Clear()`, disposes `IDisposable` statics, and nulls static events on both Play-mode enter and Play-mode exit. Override per type or member with `Timing = AutoStaticsCleanupTiming.OnEnterPlayMode` or `AutoStaticsCleanupTiming.OnExitPlayMode`.
+- **Code-reload lifecycle hooks**:
+  1. `[OnCodeLoaded(Order = 0)]` — runs synchronously inside `LoadGeneration` on the new generation (`G_new`). If a hook throws, loading `G_new` is aborted, the previous generation stays running, and `C-HOOK-LOAD` is reported.
+  2. `[OnCodeDeinitializing(Order = 0)]` — runs once on the replaced generation (`G_old`) in reverse `Order` before instance swap and retirement.
+  3. `[OnCodeInitializing(Order = 0)]` — runs on the main thread for `G_new` in ascending `Order` before the first `Update` or `OnSimulationStarted`.
+  4. `[OnCodeUnloading(Order = 0)]` — runs in reverse `Order` immediately before `AssemblyLoadContext.Unload()` on `G_old`. Exceptions are isolated and logged so remaining hooks and context teardown still run.
+- **Play-mode and Simulate hooks**:
+  - `[OnEnteringPlayMode(Order = 0)]` — runs after Enter static cleanup and before `OnSimulationStarted` (ascending `Order`), triggered by Play-the-Game, Simulate (F5), and standalone Player startup via `plScriptPlayModeEvents` (or `AfterGameStateActivation` fallback on older engine builds).
+  - `[OnExitingPlayMode(Order = 0)]` — runs in reverse `Order` before Exit static cleanup and game-state teardown.
+- **In-place updates (`MetadataUpdater`)**: Method-body-only edits patch the live generation in place and intentionally do **not** fire `[OnCodeLoaded]`, `[OnCodeInitializing]`, `[OnCodeDeinitializing]`, or `[OnCodeUnloading]`.
+- **Compile-time diagnostics**: `PLCS030`–`PLCS037` validate `partial` requirements, non-generic types, `static void()` signatures, `readonly` non-clearable fields, and static-initializer cross-references at compile time.
+- **ALC leak diagnostics**: Retired generations are tracked with `WeakReference(alc, trackResurrection: true)` and polled periodically. Any retired `AssemblyLoadContext` still alive past 30 seconds and 2 GC sweeps emits a deduplicated `C-LEAK-WARN` report naming the generation, assembly, age, sweeps survived, and unowned clients (`Platform`/`SaveGame`/`GameSettings`). Reaching 16 retired contexts refuses further full loads with `C-LEAK-STUCK`. Active and retired generation counts are also reported to `plLeakTracker` as `CSharp/ActiveGenerations` and `CSharp/RetiredGenerations`.
+
 ## Inspector and API contracts
 
 Scalars, strings, enum values, time/angle, supported vectors, quaternion, color and transform retain their existing conversion support. Normal enums fitting signed 32-bit values use named controls. Nonnegative flags expose individual named bits; composite aliases combine those bits. Wide enum values and negative flags keep numeric controls with a warning.

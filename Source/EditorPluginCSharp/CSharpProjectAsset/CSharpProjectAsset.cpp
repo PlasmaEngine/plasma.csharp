@@ -1874,6 +1874,15 @@ plStatus plCSharpProjectAssetDocument::CreateInitialProject()
   plStringBuilder starterScript;
   if (existingSources.IsEmpty())
   {
+    plStringBuilder assemblyAttributesFile(sourceRoot, "/AssemblyAttributes.cs");
+    if (!plOSFile::ExistsFile(assemblyAttributesFile))
+    {
+      PL_SUCCEED_OR_RETURN(WriteTextFile(
+        assemblyAttributesFile,
+        "// Automatically resets static fields, properties, events, and clearable collections in partial types on Play mode enter and exit.\n"
+        "// Remove this line to opt in per type/member, or mark individual types/members with [NoAutoStaticsCleanup].\n"
+        "[assembly: Plasma.AutoStaticsCleanup]\n"));
+    }
     PL_SUCCEED_OR_RETURN(CreateScriptFile(sourceRoot, "StarterScript", starterScript));
   }
 
