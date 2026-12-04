@@ -58,7 +58,7 @@ The .NET runtime itself is an optional component. Install it and the package is 
 	{
 		string %Name{"editor-win64"}
 		string %Platform{"win64"}
-		string %Path{"Bin/Windows_x64_Development/CSharp/Tools", "Bin/Windows_x64_Development/CSharp/M0Game"}
+		string %Path{"Bin/Windows_x64_Development/CSharp/Tools", "Bin/Windows_x64_Development/CSharp/Editor", "Bin/Windows_x64_Development/CSharp/M0Game"}
 	}
 	// The editor plugin's icons, found under their ids (":/AssetIcons/CSharp.svg") in EditorIcons.
 	Component { string %Name{"assets"} string %Platform{"any"} string %Path{"EditorIcons"} }
