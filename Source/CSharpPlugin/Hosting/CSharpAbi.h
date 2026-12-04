@@ -440,6 +440,33 @@ struct plCSharpManagedGenerationApiV1
   plCSharpStatus(PL_CSHARP_CALL* m_GetStatus)(plUInt32* out_pPending, plUInt32* out_pOverdue) = nullptr;
 };
 
+struct plCSharpManagedGenerationApiV2
+{
+  plUInt32 m_uiSize = sizeof(plCSharpManagedGenerationApiV2);
+  plUInt32 m_uiVersion = 2;
+  plCSharpStatus(PL_CSHARP_CALL* m_Retire)(plUInt64 uiGeneration) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetStatus)(plUInt32* out_pPending, plUInt32* out_pOverdue) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetDiagnostics)(plCSharpBuffer* out_pDiagnosticsJson) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_SweepNow)() = nullptr;
+};
+
+enum class plCSharpPlayModeTransition : plUInt32
+{
+  EnteringPlayMode = 0,
+  ExitingPlayMode = 1,
+  ResetStaticsEnter = 2,
+  ResetStaticsExit = 3,
+};
+
+struct plCSharpManagedLifecycleApiV1
+{
+  plUInt32 m_uiSize = sizeof(plCSharpManagedLifecycleApiV1);
+  plUInt32 m_uiVersion = 1;
+  plCSharpStatus(PL_CSHARP_CALL* m_NotifyCodeDeinitializing)(plUInt64 uiGeneration, plCSharpBuffer* out_pErrorsJson) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_NotifyCodeInitializing)(plUInt64 uiGeneration, plCSharpBuffer* out_pErrorsJson) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_NotifyPlayMode)(plUInt64 uiGeneration, plCSharpPlayModeTransition transition, plCSharpBuffer* out_pErrorsJson) = nullptr;
+};
+
 /// Managed operations exposed to the native script-resource backend.
 struct plCSharpManagedApiV1
 {

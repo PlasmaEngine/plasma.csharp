@@ -36,7 +36,14 @@ public static class WorldMessages
         if (messageType.GetCustomAttribute<GeneratedMessageAttribute>() is
             GeneratedMessageAttribute generated)
         {
-            string payload = JsonSerializer.Serialize(message);
+            // Per-call options + resolver: JsonSerializerOptions.Default caches JsonTypeInfo for the life of the
+            // process in the default ALC, which would pin a collectible script generation carrying T.
+            string payload = JsonSerializer.Serialize(
+                message,
+                new JsonSerializerOptions
+                {
+                    TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+                });
             ThrowIfFailed(
                 NativeBridge.SendMessage(
                     target.Native,

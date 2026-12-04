@@ -415,7 +415,15 @@ void plCSharpInstance::LeaveCall(CallFrame& frame)
 
 plResult plCSharpInstance::InvokeLifecycle(plUInt64 uiMethodId, plTime deltaTime)
 {
-  const plCSharpManagedApiV1* pApi = plCSharpProjectRuntime::GetSingleton().GetManagedApi();
+  plCSharpProjectRuntime& runtime = plCSharpProjectRuntime::GetSingleton();
+  if ((uiMethodId == plComponent_ScriptBaseClassFunctions::Update ||
+        uiMethodId == plComponent_ScriptBaseClassFunctions::OnSimulationStarted) &&
+      runtime.HasPendingCodeInitializing())
+  {
+    runtime.FlushPendingCodeInitializing();
+  }
+
+  const plCSharpManagedApiV1* pApi = runtime.GetManagedApi();
   if (pApi == nullptr || m_uiInstance == 0)
     return PL_FAILURE;
 

@@ -6,6 +6,7 @@
 #include <CSharpPlugin/Runtime/CSharpDebugApi.h>
 #include <CSharpPlugin/Runtime/CSharpFunctionProperty.h>
 #include <CSharpPlugin/Runtime/CSharpObjectRegistry.h>
+#include <CSharpPlugin/Runtime/CSharpProjectRuntime.h>
 #include <Core/World/Component.h>
 #include <Core/World/GameObject.h>
 #include <Core/Scripting/ScriptAttributes.h>
@@ -504,6 +505,7 @@ END_SUBSYSTEM_DEPENDENCIES
 ON_HIGHLEVELSYSTEMS_STARTUP
 {
   plCSharpHost* pHost = PL_DEFAULT_NEW(plCSharpHost);
+  plCSharpProjectRuntime::GetSingleton().StartupLifecycleSubscriptions();
   if (s_CSharpM0Stress.GetOptionValue(plCommandLineOption::LogMode::AlwaysIfSpecified))
   {
     const plUInt32 uiCycles = static_cast<plUInt32>(
@@ -517,6 +519,7 @@ ON_HIGHLEVELSYSTEMS_STARTUP
 
 ON_HIGHLEVELSYSTEMS_SHUTDOWN
 {
+  plCSharpProjectRuntime::GetSingleton().ShutdownLifecycleSubscriptions();
   plCSharpHost* pHost = plCSharpHost::GetSingleton();
   PL_DEFAULT_DELETE(pHost);
 }
