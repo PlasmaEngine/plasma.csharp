@@ -696,13 +696,13 @@ void plCSharpClassResource::UpdateMemoryUsage(MemoryUsage& out_NewMemoryUsage)
   out_NewMemoryUsage.m_uiMemoryGPU = 0;
 }
 
-plUniquePtr<plScriptInstance> plCSharpClassResource::Instantiate(
+plAllocatorUniquePtr<plScriptInstance> plCSharpClassResource::Instantiate(
   plReflectedClass& inout_owner, plWorld* pWorld) const
 {
   if (m_pClassData == nullptr)
     return nullptr;
 
-  plUniquePtr<plCSharpInstance> pInstance =
+  plAllocatorUniquePtr<plCSharpInstance> pInstance =
     PL_SCRIPT_NEW(plCSharpInstance, inout_owner, pWorld, m_pClassData);
   if (!pInstance->IsValid())
     return nullptr;
