@@ -254,8 +254,7 @@ namespace
             continue;
           }
 
-          plDynamicArray<const plAbstractProperty*> properties;
-          pMessageType->GetAllProperties(properties);
+          const auto properties = pMessageType->GetAllProperties();
           plScriptMessageDesc desc;
           desc.m_pType = pMessageType;
           desc.m_Properties = properties;

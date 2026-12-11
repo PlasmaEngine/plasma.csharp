@@ -194,8 +194,7 @@ namespace
     writer.SetWhitespaceMode(plJSONWriter::WhitespaceMode::None);
     writer.BeginObject();
 
-    plDynamicArray<const plAbstractProperty*> properties;
-    msg.GetDynamicRTTI()->GetAllProperties(properties);
+    const auto properties = msg.GetDynamicRTTI()->GetAllProperties();
     for (const plAbstractProperty* pProperty : properties)
     {
       if (pProperty->GetCategory() != plPropertyCategory::Member)

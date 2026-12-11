@@ -444,8 +444,7 @@ namespace
     }
 
     const plVariantDictionary& values = reader.GetTopLevelObject();
-    plDynamicArray<const plAbstractProperty*> properties;
-    message.GetDynamicRTTI()->GetAllProperties(properties);
+    const auto properties = message.GetDynamicRTTI()->GetAllProperties();
     for (const plAbstractProperty* pProperty : properties)
     {
       if (pProperty->GetCategory() != plPropertyCategory::Member ||
