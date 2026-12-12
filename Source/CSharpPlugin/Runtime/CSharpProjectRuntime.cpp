@@ -14,18 +14,14 @@
 #include <Foundation/IO/JSONReader.h>
 #include <Foundation/IO/MemoryStream.h>
 #include <Foundation/IO/OSFile.h>
-#include <Foundation/Profiling/ProfilerStream.h>
 #include <Foundation/Strings/PathUtils.h>
 #include <Foundation/Strings/StringBuilder.h>
 
 namespace
 {
   using plScriptPlayModeEventCallbackFn = void (*)(plUInt8 uiType, plUInt8 uiMode, void* pWorld, void* pUserData);
-  using plScriptLeakRowCallbackFn = void (*)(void* pRows, void* pUserData);
   using plAddPlayModeHandlerFn = plUInt64 (*)(plScriptPlayModeEventCallbackFn, void*);
   using plRemovePlayModeHandlerFn = void (*)(plUInt64);
-  using plAddLeakRowHandlerFn = plUInt64 (*)(plScriptLeakRowCallbackFn, void*);
-  using plRemoveLeakRowHandlerFn = void (*)(plUInt64);
 
   static plCSharpUtf8Span MakeSpan(plStringView value)
   {
@@ -240,12 +236,6 @@ void plCSharpProjectRuntime::StartupLifecycleSubscriptions()
       m_bUsingNativePlayModeEvents = true;
     }
   }
-
-  if (auto pAddLeakRow = reinterpret_cast<plAddLeakRowHandlerFn>(ResolveCoreExport("plScriptPlayModeEvents_AddLeakRowHandler")))
-  {
-    m_pRemoveLeakRowHandlerFn = ResolveCoreExport("plScriptPlayModeEvents_RemoveLeakRowHandler");
-    m_uiLeakRowSubscription = pAddLeakRow(&plCSharpProjectRuntime::OnNativeCollectLeakRows, this);
-  }
 #endif
 }
 
@@ -253,9 +243,7 @@ void plCSharpProjectRuntime::ShutdownLifecycleSubscriptions()
 {
   plEventSubscriptionID execSub = 0;
   plUInt64 uiPlaySub = 0;
-  plUInt64 uiLeakSub = 0;
   void* pRemovePlayFn = nullptr;
-  void* pRemoveLeakFn = nullptr;
 
   {
     PL_LOCK(m_Mutex);
@@ -265,12 +253,8 @@ void plCSharpProjectRuntime::ShutdownLifecycleSubscriptions()
     m_ExecutionEventSubscription = 0;
     uiPlaySub = m_uiPlayModeEventSubscription;
     m_uiPlayModeEventSubscription = 0;
-    uiLeakSub = m_uiLeakRowSubscription;
-    m_uiLeakRowSubscription = 0;
     pRemovePlayFn = m_pRemovePlayModeHandlerFn;
     m_pRemovePlayModeHandlerFn = nullptr;
-    pRemoveLeakFn = m_pRemoveLeakRowHandlerFn;
-    m_pRemoveLeakRowHandlerFn = nullptr;
     m_ReportedLeakedGenerations.Clear();
     m_ReportedLeakedGenerations.Compact();
   }
@@ -286,11 +270,6 @@ void plCSharpProjectRuntime::ShutdownLifecycleSubscriptions()
   if (uiPlaySub != 0 && pRemovePlayFn != nullptr)
   {
     reinterpret_cast<plRemovePlayModeHandlerFn>(pRemovePlayFn)(uiPlaySub);
-  }
-
-  if (uiLeakSub != 0 && pRemoveLeakFn != nullptr)
-  {
-    reinterpret_cast<plRemoveLeakRowHandlerFn>(pRemoveLeakFn)(uiLeakSub);
   }
 }
 
@@ -340,56 +319,6 @@ void plCSharpProjectRuntime::OnNativePlayModeEvent(plUInt8 uiType, plUInt8 uiMod
   else if (uiType == 1) // BeforeExit
   {
     pRuntime->NotifyPlayModeExiting();
-  }
-}
-
-void plCSharpProjectRuntime::OnNativeCollectLeakRows(void* pRows, void* pUserData)
-{
-  auto* pRuntime = static_cast<plCSharpProjectRuntime*>(pUserData);
-  auto* pRowArray = static_cast<plDynamicArray<plProfilerLeakRow>*>(pRows);
-  if (pRuntime == nullptr || pRowArray == nullptr)
-    return;
-
-  pRuntime->CollectLeakTrackerRows(*pRowArray);
-}
-
-void plCSharpProjectRuntime::CollectLeakTrackerRows(plDynamicArray<plProfilerLeakRow>& ref_rows)
-{
-  plUInt32 uiActiveCount = 0;
-  {
-    PL_LOCK(m_Mutex);
-    uiActiveCount = m_Generations.GetCount();
-  }
-
-  plUInt32 uiRetiredCount = 0;
-  if (const plCSharpManagedApiV1* pApi = GetManagedApi())
-  {
-    void* pExtension = nullptr;
-    if (pApi->m_QueryExtension != nullptr &&
-        pApi->m_QueryExtension(MakeSpan("Plasma.Generation"), 1, &pExtension) == plCSharpStatus::Success &&
-        pExtension != nullptr)
-    {
-      const auto* pRetirement = static_cast<const plCSharpManagedGenerationApiV1*>(pExtension);
-      plUInt32 uiOverdue = 0;
-      if (pRetirement->m_GetStatus != nullptr)
-      {
-        pRetirement->m_GetStatus(&uiRetiredCount, &uiOverdue);
-      }
-    }
-  }
-
-  {
-    plProfilerLeakRow& row = ref_rows.ExpandAndGetRef();
-    row.m_Kind = plProfilerLeakKind::Managed;
-    row.m_uiNameId = plProfilerStreamer::InternString("CSharp/ActiveGenerations");
-    row.m_Counts.PushBack(uiActiveCount);
-  }
-
-  {
-    plProfilerLeakRow& row = ref_rows.ExpandAndGetRef();
-    row.m_Kind = plProfilerLeakKind::Managed;
-    row.m_uiNameId = plProfilerStreamer::InternString("CSharp/RetiredGenerations");
-    row.m_Counts.PushBack(uiRetiredCount);
   }
 }
 
