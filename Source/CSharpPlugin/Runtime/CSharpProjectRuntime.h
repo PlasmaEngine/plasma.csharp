@@ -11,7 +11,6 @@
 #include <Foundation/Time/Time.h>
 
 struct plGameApplicationExecutionEvent;
-struct plProfilerLeakRow;
 
 struct plCSharpGenerationLease
 {
@@ -77,10 +76,8 @@ private:
   void EnsureExecutionEventSubscribed();
   void OnExecutionEvent(const plGameApplicationExecutionEvent& e);
   void ReportLifecycleErrors(plStringView sOperation, plStringView sErrorsJson);
-  void CollectLeakTrackerRows(plDynamicArray<plProfilerLeakRow>& ref_rows);
 
   static void OnNativePlayModeEvent(plUInt8 uiType, plUInt8 uiMode, void* pWorld, void* pUserData);
-  static void OnNativeCollectLeakRows(void* pRows, void* pUserData);
 
   mutable plMutex m_Mutex;
   plHashTable<plString, Generation> m_Generations;
@@ -91,9 +88,7 @@ private:
   plAtomicBool m_bUsingNativePlayModeEvents = false;
   plEventSubscriptionID m_ExecutionEventSubscription = 0;
   plUInt64 m_uiPlayModeEventSubscription = 0;
-  plUInt64 m_uiLeakRowSubscription = 0;
   void* m_pRemovePlayModeHandlerFn = nullptr;
-  void* m_pRemoveLeakRowHandlerFn = nullptr;
   plTime m_LastLeakPollTime;
   plHybridString<32, plStaticsAllocatorWrapper> m_sLastCode;    ///< statics allocator: the runtime outlives the leak check
   plHybridString<160, plStaticsAllocatorWrapper> m_sLastReason;
