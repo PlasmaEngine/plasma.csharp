@@ -28,8 +28,10 @@ public static class Profile
         if (status == NativeCallStatus.BufferTooSmall)
             return default;
 
-        SceneApi.ThrowIfFailed(status, $"Opening profiling scope '{name}'");
-        return new ProfileScope(depth + 1);
+        if (status != NativeCallStatus.Success)
+            SceneApi.ThrowIfFailed(status, $"Opening profiling scope '{name}'");
+
+        return ProfileScope.Opened(depth);
     }
 
     private static unsafe ulong Intern(string name)
@@ -59,18 +61,52 @@ public static class Profile
     internal static void Reset() => s_names.Clear();
 }
 
-/// <summary>An open profiling section; dispose it to close the section. A default value does nothing.</summary>
-public readonly unsafe struct ProfileScope : IDisposable
+/// <summary>
+/// An open profiling section; dispose it to close the section. A default value does nothing.
+/// </summary>
+/// <remarks>
+/// A ref struct, so it cannot be kept across an <c>await</c>: the native section stack belongs to the thread that
+/// opened it. Disposing a copy whose section was already closed does nothing.
+/// </remarks>
+public readonly ref struct ProfileScope
 {
-    // Depth + 1, so default means "nothing to close".
-    private readonly uint _depthPlusOne;
+    private const int MaxDepth = 32;
 
-    internal ProfileScope(uint depthPlusOne) => _depthPlusOne = depthPlusOne;
+    /// <summary>The serial of the section open at each depth on this thread; 0 when none is.</summary>
+    [ThreadStatic] private static ulong[]? t_open;
+    [ThreadStatic] private static ulong t_nextSerial;
+
+    private readonly uint _depth;
+    private readonly ulong _serial;
+
+    private ProfileScope(uint depth, ulong serial)
+    {
+        _depth = depth;
+        _serial = serial;
+    }
+
+    internal static ProfileScope Opened(uint depth)
+    {
+        ulong[] open = t_open ??= new ulong[MaxDepth];
+        if (depth >= MaxDepth)
+            return default;
+
+        ulong serial = ++t_nextSerial;
+        open[depth] = serial;
+        return new ProfileScope(depth, serial);
+    }
 
     /// <summary>Closes this section and any section opened inside it that was left open.</summary>
-    public void Dispose()
+    public unsafe void Dispose()
     {
-        if (_depthPlusOne != 0)
-            _ = SceneApi.Require().EndProfileScope(_depthPlusOne - 1);
+        // Default, or this section was already closed (by an earlier Dispose or by closing an outer section).
+        ulong[]? open = t_open;
+        if (_serial == 0 || open is null || open[_depth] != _serial)
+            return;
+
+        for (uint depth = _depth; depth < MaxDepth && open[depth] != 0; ++depth)
+            open[depth] = 0;
+
+        _ = SceneApi.Require().EndProfileScope(_depth);
     }
 }

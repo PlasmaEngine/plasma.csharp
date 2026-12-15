@@ -58,6 +58,8 @@ public readonly record struct RaycastHit(
 /// in the project; without one every query throws.</summary>
 public readonly unsafe struct WorldPhysics
 {
+    /// <summary>Layers a query can collide as, as in the project's collision matrix.</summary>
+    public const uint MaxCollisionLayers = 32;
     private readonly World _world;
 
     internal WorldPhysics(World world) => _world = world;
@@ -215,6 +217,9 @@ public readonly unsafe struct WorldPhysics
 
     private static ScenePhysicsQuery BuildQuery(SceneShape shape, Ray ray, float distance, Vec4 shapeParams, Quat rotation, in QueryFilter filter)
     {
+        if (filter.CollisionLayer >= MaxCollisionLayers)
+            throw new ArgumentOutOfRangeException(nameof(filter), filter.CollisionLayer, $"Collision layers are 0 to {MaxCollisionLayers - 1}.");
+
         // default(QueryFilter) skips the constructor: no shape types would mean nothing is hit.
         PhysicsShapeTypes shapeTypes = filter.ShapeTypes == PhysicsShapeTypes.None ? PhysicsShapeTypes.All : filter.ShapeTypes;
         var query = new ScenePhysicsQuery

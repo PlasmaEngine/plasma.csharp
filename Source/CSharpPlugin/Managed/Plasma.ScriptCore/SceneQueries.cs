@@ -38,7 +38,7 @@ internal static unsafe class SceneQueries
 
     /// <summary>Runs <paramref name="query"/> into <paramref name="stack"/>, and once more into a pooled array
     /// when the answer does not fit.</summary>
-    public static HandleBuffer Collect<TQuery>(scoped in TQuery query, Span<NativeObject> stack, string operation)
+    public static HandleBuffer Collect<TQuery>(scoped in TQuery query, Span<NativeObject> stack, string operation, string? subject = null)
         where TQuery : struct, IHandleQuery
     {
         ref readonly SceneApi api = ref SceneApi.Require();
@@ -47,7 +47,7 @@ internal static unsafe class SceneQueries
         NativeCallStatus status;
         fixed (NativeObject* data = stack)
             status = query.Call(api, data, (uint)stack.Length, &total);
-        SceneApi.ThrowIfFailed(status, operation);
+        SceneApi.ThrowIfFailed(status, operation, subject);
 
         if (total <= (uint)stack.Length)
             return new HandleBuffer(stack[..(int)total], null);
@@ -58,7 +58,7 @@ internal static unsafe class SceneQueries
         if (status != NativeCallStatus.Success)
         {
             ArrayPool<NativeObject>.Shared.Return(rented);
-            SceneApi.ThrowIfFailed(status, operation);
+            SceneApi.ThrowIfFailed(status, operation, subject);
         }
 
         return new HandleBuffer(rented.AsSpan(0, (int)Math.Min(total, (uint)rented.Length)), rented);

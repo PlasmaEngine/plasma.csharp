@@ -16,6 +16,7 @@ public sealed unsafe class SceneApiContractTests : IDisposable
     private static int s_lastRandomMin;
     private static int s_lastRandomMax;
     private static readonly List<string> s_profileCalls = [];
+    private static bool s_recordProfileCalls = true;
 
     public SceneApiContractTests()
     {
@@ -23,6 +24,9 @@ public sealed unsafe class SceneApiContractTests : IDisposable
         s_lastName = null;
         s_lastQuery = default;
         s_profileCalls.Clear();
+        s_spawnCalls = 0;
+        s_recordProfileCalls = true;
+        s_takeRootCalls = 0;
 
         SceneApi api = default;
         api.Size = (uint)sizeof(SceneApi);
@@ -34,6 +38,8 @@ public sealed unsafe class SceneApiContractTests : IDisposable
         api.InternProfileName = &FakeInternProfileName;
         api.BeginProfileScope = &FakeBeginProfileScope;
         api.EndProfileScope = &FakeEndProfileScope;
+        api.InstantiatePrefab = &FakeInstantiatePrefab;
+        api.TakeInstantiatedRoots = &FakeTakeInstantiatedRoots;
         SceneApi.SetOverrideForTests(api);
         Profile.Reset();
     }
@@ -121,6 +127,115 @@ public sealed unsafe class SceneApiContractTests : IDisposable
         Assert.Equal(["intern Pathfinding", "begin 7", "end 0", "begin 7", "end 0"], s_profileCalls);
     }
 
+    [Fact]
+    public void DisposingACopyOfAProfileScopeClosesItOnce()
+    {
+        ProfileScope scope = Profile.Scope("Pathfinding");
+        ProfileScope copy = scope;
+
+        copy.Dispose();
+        scope.Dispose();
+        default(ProfileScope).Dispose();
+
+        Assert.Equal(["intern Pathfinding", "begin 7", "end 0"], s_profileCalls);
+    }
+
+    [Fact]
+    public void WarmProfileScopesAllocateNothing()
+    {
+        using (Profile.Scope("Pathfinding"))
+        {
+        }
+
+        // The fake table's call log allocates, so it is switched off while measuring.
+        s_recordProfileCalls = false;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int index = 0; index < 100; ++index)
+        {
+            using (Profile.Scope("Pathfinding"))
+            {
+            }
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        s_recordProfileCalls = true;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void PrefabsWithManyRootsAreSpawnedOnce()
+    {
+        var prefab = new PrefabAsset("Prefabs/Crowd.plPrefab");
+
+        GameObject[] roots = prefab.Instantiate(Transform.Identity);
+
+        Assert.Equal(1, s_spawnCalls);
+        Assert.Equal(1, s_takeRootCalls);
+        Assert.Equal(PrefabRootCount, roots.Length);
+        Assert.Equal(Enumerable.Range(1, PrefabRootCount).Select(static index => (ulong)index + 500), roots.Select(static root => root.Native.Id));
+    }
+
+    [Fact]
+    public void CollisionLayersOutsideTheFilterAreRejected()
+    {
+        var world = new World(default);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            world.Physics.Raycast(new Ray(Vec3.Zero, Vec3.AxisX), 10f, out _, new QueryFilter { CollisionLayer = WorldPhysics.MaxCollisionLayers }));
+        Assert.Equal(default, s_lastQuery);
+    }
+
+    [Fact]
+    public void ObjectDescDefaultsMatchNew()
+    {
+        ObjectDesc zeroed = default;
+        var constructed = new ObjectDesc();
+
+        Assert.Equal(constructed, zeroed);
+        Assert.Equal(Quat.Identity, zeroed.LocalRotation);
+        Assert.Equal(Vec3.One, zeroed.LocalScale);
+        Assert.True(zeroed.Dynamic);
+        Assert.True(zeroed.Active);
+        Assert.False(new ObjectDesc { Active = false }.Active);
+    }
+
+    [Fact]
+    public void VariantsConvertToNarrowIntegers()
+    {
+        Variant small = 120;
+        Variant large = 70000;
+
+        Assert.Equal((short)120, small.As<short>());
+        Assert.Equal((sbyte)120, small.As<sbyte>());
+        Assert.Equal((ushort)120, small.As<ushort>());
+        Assert.Equal((byte)120, small.As<byte>());
+        Assert.Throws<OverflowException>(() => large.As<short>());
+    }
+
+    private const int PrefabRootCount = SceneQueries.StackHandles + 4;
+    private static int s_spawnCalls;
+    private static int s_takeRootCalls;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static NativeCallStatus FakeInstantiatePrefab(Utf8Span path, Transform* transform, NativeObject parent, NativeObject* output, uint capacity, uint* total)
+    {
+        ++s_spawnCalls;
+        *total = PrefabRootCount;
+        for (uint index = 0; index < Math.Min(capacity, (uint)PrefabRootCount); ++index)
+            output[index] = Object(index + 501);
+        return NativeCallStatus.Success;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static NativeCallStatus FakeTakeInstantiatedRoots(NativeObject* output, uint capacity, uint* total)
+    {
+        ++s_takeRootCalls;
+        *total = PrefabRootCount;
+        for (uint index = 0; index < Math.Min(capacity, (uint)PrefabRootCount); ++index)
+            output[index] = Object(index + 501);
+        return NativeCallStatus.Success;
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static NativeCallStatus FakeGetChildren(NativeObject parent, NativeObject* output, uint capacity, uint* total)
     {
@@ -179,7 +294,8 @@ public sealed unsafe class SceneApiContractTests : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static NativeCallStatus FakeBeginProfileScope(ulong id, uint* depth)
     {
-        s_profileCalls.Add("begin " + id);
+        if (s_recordProfileCalls)
+            s_profileCalls.Add("begin " + id);
         *depth = 0;
         return NativeCallStatus.Success;
     }
@@ -187,7 +303,8 @@ public sealed unsafe class SceneApiContractTests : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static NativeCallStatus FakeEndProfileScope(uint depth)
     {
-        s_profileCalls.Add("end " + depth);
+        if (s_recordProfileCalls)
+            s_profileCalls.Add("end " + depth);
         return NativeCallStatus.Success;
     }
 }

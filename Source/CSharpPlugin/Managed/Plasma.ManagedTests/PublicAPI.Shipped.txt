@@ -1964,7 +1964,6 @@ Plasma.ObjectDesc.Name : System.String get set
 Plasma.ObjectDesc.Parent : Plasma.GameObject get set
 Plasma.ObjectDesc.Tags : System.Collections.Generic.IReadOnlyList<System.String> get set
 Plasma.ObjectDesc.ToString() -> System.String
-Plasma.ObjectDesc.ctor()
 Plasma.ObjectDesc.op_Equality(Plasma.ObjectDesc, Plasma.ObjectDesc) -> System.Boolean
 Plasma.ObjectDesc.op_Inequality(Plasma.ObjectDesc, Plasma.ObjectDesc) -> System.Boolean
 Plasma.OnCodeDeinitializingAttribute.ctor()
@@ -2860,6 +2859,7 @@ Plasma.WorldPhysics.CapsuleCast(Plasma.Ray, System.Single, System.Single, Plasma
 Plasma.WorldPhysics.GetCollisionLayer(System.String) -> System.UInt32
 Plasma.WorldPhysics.Gravity : Plasma.Vec3 get
 Plasma.WorldPhysics.Linecast(Plasma.Vec3, Plasma.Vec3, ref Plasma.RaycastHit, ref Plasma.QueryFilter) -> System.Boolean
+Plasma.WorldPhysics.MaxCollisionLayers : System.UInt32
 Plasma.WorldPhysics.OverlapBox(Plasma.Vec3, Plasma.Vec3, Plasma.Quat, ref Plasma.QueryFilter) -> Plasma.GameObject[]
 Plasma.WorldPhysics.OverlapCapsule(Plasma.Vec3, System.Single, System.Single, Plasma.Quat, ref Plasma.QueryFilter) -> Plasma.GameObject[]
 Plasma.WorldPhysics.OverlapSphere(Plasma.Vec3, System.Single, System.Collections.Generic.List<Plasma.GameObject>, ref Plasma.QueryFilter) -> System.Int32

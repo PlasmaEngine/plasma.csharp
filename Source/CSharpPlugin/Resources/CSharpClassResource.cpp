@@ -724,13 +724,12 @@ plResourceLoadDesc plCSharpClassResource::UpdateContent(plStreamReader* pStream)
   else
     DeleteScriptType();
   m_pClassData = pClassData;
-  // Lifecycle entry points are declared on plComponent. CreateScriptType uses the
-  // supplied base type's reflected functions to map the sparse backend function
-  // list into plComponent_ScriptBaseClassFunctions slots, so passing
-  // plScriptComponent here would silently discard Initialize,
-  // OnSimulationStarted, Update, and the other lifecycle methods.
+  // The function list already holds each lifecycle method at its plComponent_ScriptBaseClassFunctions
+  // slot, followed by the [ScriptFunction] methods. CreateScriptType would keep only the functions named
+  // like a plComponent base-class function and drop the rest, so the type is built here instead.
+  // The parent must stay plComponent: the lifecycle entry points are declared there.
   if (!bRetainRuntimeType)
-    CreateScriptType(sRuntimeTypeName, plGetStaticRTTI<plComponent>(),
+    m_pType = PL_SCRIPT_NEW(plScriptRTTI, sRuntimeTypeName, plGetStaticRTTI<plComponent>(),
       std::move(functions), std::move(messageHandlers));
 
   result.m_State = plResourceState::Loaded;

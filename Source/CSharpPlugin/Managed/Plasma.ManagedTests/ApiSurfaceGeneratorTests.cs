@@ -55,6 +55,46 @@ public sealed class ApiSurfaceGeneratorTests
     }
 
     [Fact]
+    public void InheritedScriptFunctionsAreNotCapturedByDerivedOverloads()
+    {
+        const string source = """
+            using Plasma;
+            public abstract class Base : ComponentScript
+            {
+                public int Calls;
+                [ScriptFunction] public int Foo(int value) { Calls += 1; return value; }
+            }
+            [PlasmaScript] public sealed partial class Derived : Base
+            {
+                public int DerivedCalls;
+                public long Foo(long value) { DerivedCalls += 1; return value; }
+                [ScriptFunction] public int arguments(int __value) => __value;
+            }
+            """;
+
+        (string generated, ImmutableArray<Diagnostic> diagnostics) = RunScriptGenerator(source);
+
+        Assert.DoesNotContain(diagnostics, static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        Assert.Contains("base.@Foo(", generated);
+        Assert.Contains("this.@arguments(", generated);
+    }
+
+    [Fact]
+    public void ExplicitInterfaceImplementationsAreRejected()
+    {
+        (_, ImmutableArray<Diagnostic> diagnostics) = RunScriptGenerator("""
+            using Plasma;
+            public interface IBell { void Ring(); }
+            [PlasmaScript] public sealed partial class Bell : ComponentScript, IBell
+            {
+                [ScriptFunction] void IBell.Ring() { }
+            }
+            """);
+
+        Assert.Contains(diagnostics, static diagnostic => diagnostic.Id == "PLCS040");
+    }
+
+    [Fact]
     public void TypedAssetFieldsAreExposedAsAssetPaths()
     {
         (string generated, ImmutableArray<Diagnostic> diagnostics) = RunScriptGenerator("""

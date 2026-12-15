@@ -40,6 +40,9 @@ namespace
 
   constexpr plUInt32 MaxProfileDepth = 32;
 
+  /// Size of plCollisionFilterConfig's group tables.
+  constexpr plUInt32 MaxCollisionLayers = 32;
+
 #define PL_CSHARP_SUCCEED_OR_RETURN(expression)                  \
   do                                                              \
   {                                                               \
@@ -68,11 +71,19 @@ namespace
     out_pValue[2] = value.z;
   }
 
-  PL_ALWAYS_INLINE plQuat ToQuat(const float* pValue)
+  /// A unit rotation from script input. default(Quat) is all zeros and a script can pass NaN; both mean
+  /// "no rotation" rather than reaching the engine, whose normalize divides by the length.
+  plQuat ToQuat(const float* pValue)
   {
     plQuat q(pValue[0], pValue[1], pValue[2], pValue[3]);
-    if (!q.IsValid(0.001f))
-      q.Normalize();
+    if (q.IsValid(0.001f))
+      return q;
+
+    const float fLengthSquared = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    if (!plMath::IsFinite(fLengthSquared) || fLengthSquared < 1e-12f)
+      return plQuat::MakeIdentity();
+
+    q.Normalize();
     return q;
   }
 
@@ -127,10 +138,15 @@ namespace
 
     void Add(void* pObject, const plRTTI* pType)
     {
-      if (m_uiTotal < m_uiCapacity && m_pOut != nullptr)
+      // After one export fails (usually the script instance's handle limit) the rest would fail too, each
+      // retrying the same work; the count still goes on so the caller learns how many there were.
+      if (m_uiTotal < m_uiCapacity && m_pOut != nullptr && m_Status == plCSharpStatus::Success)
       {
         if (plCSharpBindingRuntime::ExportObject(pObject, pType, m_pOut[m_uiTotal]).Failed())
+        {
           m_Status = plCSharpStatus::InvalidValue;
+          plLog::Error("A C# scene query found more objects than the script can hold handles to; narrow the query.");
+        }
       }
 
       ++m_uiTotal;
@@ -245,6 +261,9 @@ namespace
   };
 
   thread_local ProfileStack t_ProfileStack;
+
+  /// The roots of the last prefab this thread spawned, for TakeInstantiatedRoots.
+  thread_local plHybridArray<plGameObjectHandle, 16, plStaticsAllocatorWrapper> t_LastPrefabRoots;
 
   // ---------------------------------------------------------------- hierarchy
 
@@ -612,6 +631,10 @@ namespace
       if (query.m_uiIgnoreCount > PL_ARRAY_SIZE(query.m_Ignore))
         return plCSharpStatus::InvalidArgument;
 
+      // The collision filter indexes a fixed table by layer without a bounds check.
+      if (query.m_uiCollisionLayer >= MaxCollisionLayers)
+        return plCSharpStatus::InvalidArgument;
+
       for (plUInt32 i = 0; i < query.m_uiIgnoreCount; ++i)
       {
         plGameObject* pObject = nullptr;
@@ -809,7 +832,7 @@ namespace
     plHybridArray<plGameObject*, 16> objects;
     for (const plPhysicsOverlapResult& result : results.m_Results)
     {
-      if (ignore.Skips(pWorld, result.m_hActorObject))
+      if (ignore.Skips(pWorld, result.m_hActorObject) || ignore.Skips(pWorld, result.m_hShapeObject))
         continue;
 
       plGameObject* pObject = nullptr;
@@ -997,10 +1020,33 @@ namespace
     options.m_pCreatedRootObjectsOut = &roots;
     pPrefab->InstantiatePrefab(*pWorld, transform, options);
 
+    // Spawning cannot be repeated to fetch roots that did not fit, so they are kept for TakeInstantiatedRoots.
+    t_LastPrefabRoots.Clear();
     HandleWriter writer{pOut, uiCapacity};
     for (plGameObject* pRoot : roots)
+    {
+      t_LastPrefabRoots.PushBack(pRoot->GetHandle());
       writer.Add(pRoot);
+    }
 
+    return writer.Finish(out_pTotal);
+  }
+
+  plCSharpStatus PL_CSHARP_CALL TakeInstantiatedRoots(plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal)
+  {
+    plWorld* pWorld = GetWorld();
+    if (pWorld == nullptr)
+      return plCSharpStatus::NotInitialized;
+
+    HandleWriter writer{pOut, uiCapacity};
+    for (const plGameObjectHandle& hRoot : t_LastPrefabRoots)
+    {
+      plGameObject* pRoot = nullptr;
+      if (pWorld->TryGetObject(hRoot, pRoot))
+        writer.Add(pRoot);
+    }
+
+    t_LastPrefabRoots.Clear();
     return writer.Finish(out_pTotal);
   }
 
@@ -1053,7 +1099,8 @@ namespace
       return plCSharpStatus::Unsupported;
 
     const plCamera& camera = *pView->GetCamera();
-    const plRectFloat& viewport = pView->GetViewport();
+    // The shown image, which ScreenToRay and WorldToScreen measure in pixels (the upscaler's output when upscaled).
+    const plRectFloat& viewport = pView->GetData().GetOutputViewportRect();
 
     plCSharpSceneCameraInfo info;
     FromVec3(camera.GetCenterPosition(), info.m_Position);
@@ -1083,11 +1130,16 @@ namespace
       return plCSharpStatus::NotInitialized;
 
     const plView* pView = GetMainView(pWorld);
-    if (pView == nullptr)
+    if (pView == nullptr || pView->GetCamera() == nullptr)
+      return plCSharpStatus::Unsupported;
+
+    // Scripts pass pixels of the shown image, the same space WorldToScreen returns; the engine wants 0..1.
+    const plRectFloat& rect = pView->GetData().GetOutputViewportRect();
+    if (rect.width <= 0.0f || rect.height <= 0.0f)
       return plCSharpStatus::Unsupported;
 
     plVec3 vStart, vDir;
-    if (pView->ComputePickingRay(fScreenX, fScreenY, vStart, vDir).Failed())
+    if (pView->ComputePickingRay((fScreenX - rect.x) / rect.width, fScreenY / rect.height, vStart, vDir).Failed())
       return plCSharpStatus::Unsupported;
 
     FromVec3(vStart, out_pStart);
@@ -1105,12 +1157,18 @@ namespace
       return plCSharpStatus::NotInitialized;
 
     const plView* pView = GetMainView(pWorld);
-    if (pView == nullptr)
+    if (pView == nullptr || pView->GetCamera() == nullptr)
       return plCSharpStatus::Unsupported;
 
+    // The projection also "succeeds" for points behind the camera, mirrored onto the screen.
+    const plCamera& camera = *pView->GetCamera();
+    const plVec3 vPoint = ToVec3(pPosition);
+    if (!camera.IsOrthographic() && (vPoint - camera.GetCenterPosition()).Dot(camera.GetCenterDirForwards()) <= camera.GetNearPlane())
+      return plCSharpStatus::InvalidValue;
+
     plVec3 vScreen;
-    if (pView->ComputeScreenSpacePos(ToVec3(pPosition), vScreen).Failed())
-      return plCSharpStatus::Unsupported;
+    if (pView->ComputeScreenSpacePos(vPoint, vScreen).Failed())
+      return plCSharpStatus::InvalidValue;
 
     FromVec3(vScreen, out_pScreen);
     return plCSharpStatus::Success;
@@ -1124,10 +1182,13 @@ namespace
     if (pWorld == nullptr)
       return plCSharpStatus::NotInitialized;
 
-    if (out_pValue == nullptr || fMax < fMin)
+    if (out_pValue == nullptr || !plMath::IsFinite(fMin) || !plMath::IsFinite(fMax) || fMax < fMin)
       return plCSharpStatus::InvalidArgument;
 
-    *out_pValue = fMin == fMax ? fMin : pWorld->GetRandomNumberGenerator().DoubleMinMax(fMin, fMax);
+    // Divided by 2^32 rather than plRandom's 2^32 - 1, so the result stays below fMax as documented.
+    const double fUnit = static_cast<double>(pWorld->GetRandomNumberGenerator().UInt()) / 4294967296.0;
+    const double fValue = fMin + (fMax - fMin) * fUnit;
+    *out_pValue = fValue < fMax ? fValue : fMin;
     return plCSharpStatus::Success;
   }
 
@@ -1140,7 +1201,13 @@ namespace
     if (out_pValue == nullptr || iMax < iMin)
       return plCSharpStatus::InvalidArgument;
 
-    *out_pValue = iMin == iMax ? iMin : pWorld->GetRandomNumberGenerator().IntMinMax(iMin, iMax);
+    // plRandom::IntMinMax computes the width in 32 bits, which overflows for wide ranges.
+    plRandom& random = pWorld->GetRandomNumberGenerator();
+    const plUInt64 uiWidth = static_cast<plUInt64>(static_cast<plInt64>(iMax) - static_cast<plInt64>(iMin)) + 1;
+    if (uiWidth > 0xFFFFFFFFull)
+      *out_pValue = static_cast<plInt32>(random.UInt());
+    else
+      *out_pValue = static_cast<plInt32>(static_cast<plInt64>(iMin) + random.UIntInRange(static_cast<plUInt32>(uiWidth)));
     return plCSharpStatus::Success;
   }
 
@@ -1291,6 +1358,7 @@ namespace
     api.m_PreloadAsset = &PreloadAsset;
     api.m_GetAssetState = &GetAssetState;
     api.m_InstantiatePrefab = &InstantiatePrefab;
+    api.m_TakeInstantiatedRoots = &TakeInstantiatedRoots;
     api.m_SetMeshMaterial = &SetMeshMaterial;
     api.m_GetMainCamera = &GetMainCamera;
     api.m_ScreenToRay = &ScreenToRay;

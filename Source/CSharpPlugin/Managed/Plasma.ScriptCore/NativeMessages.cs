@@ -212,7 +212,7 @@ internal static unsafe class NativeMessageSender
                 NativeCallStatus status = api.SendTypedMessage(
                     target, sender, Utf8SpanExtensions.ToUtf8Span(typeNameData, typeName.Length),
                     idData, valueData, (uint)writer.Count, routing, delaySeconds, (uint)queue);
-                SceneApi.ThrowIfFailed(status, $"Sending engine message '{TMessage.NativeTypeName}'");
+                SceneApi.ThrowIfFailed(status, "Sending engine message", TMessage.NativeTypeName);
             }
         }
         finally

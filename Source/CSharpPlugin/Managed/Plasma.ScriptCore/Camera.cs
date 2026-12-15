@@ -68,7 +68,9 @@ public readonly record struct Camera(
     {
         Vec3 screen;
         NativeCallStatus status = SceneApi.Require().WorldToScreen((float*)&worldPosition, (float*)&screen);
-        if (status == NativeCallStatus.Unsupported)
+
+        // Unsupported: nothing is rendered. InvalidValue: the point is behind the camera.
+        if (status is NativeCallStatus.Unsupported or NativeCallStatus.InvalidValue)
         {
             screenPosition = default;
             return false;

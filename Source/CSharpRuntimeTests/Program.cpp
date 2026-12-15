@@ -210,6 +210,14 @@ namespace
       double fValue = 0.0;
       PL_SUCCEED_OR_RETURN(Require(api->m_RandomDouble(2.0, 3.0, &fValue) == plCSharpStatus::Success && fValue >= 2.0 && fValue < 3.0,
         "Random double in range"));
+
+      // The widest range must not overflow the width computation.
+      for (plUInt32 i = 0; i < 64; ++i)
+      {
+        plInt32 iWide = 0;
+        PL_SUCCEED_OR_RETURN(Require(api->m_RandomInt(plMath::MinValue<plInt32>(), plMath::MaxValue<plInt32>(), &iWide) == plCSharpStatus::Success, "Full-range random int"));
+        PL_SUCCEED_OR_RETURN(Require(api->m_RandomInt(-5, -5, &iWide) == plCSharpStatus::Success && iWide == -5, "Single-value random int"));
+      }
     }
 
     // The clock reports what was set.

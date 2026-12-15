@@ -152,9 +152,27 @@ public static class Assets
             Span<byte> bytes = Utf8Scratch.Encode(prefab.Path, stack, ref scratch);
             fixed (byte* data = bytes)
             {
-                var query = new PrefabQuery(Utf8SpanExtensions.ToUtf8Span(data, bytes.Length), transform, parent.Native);
-                using HandleBuffer handles = SceneQueries.Collect(query, stackalloc NativeObject[4], $"Spawning prefab '{prefab.Path}'");
-                return SceneQueries.ToObjects(handles.Items);
+                ref readonly SceneApi api = ref SceneApi.Require();
+
+                // Spawning is not repeatable, so roots that do not fit are taken afterwards rather than spawned again.
+                Span<NativeObject> first = stackalloc NativeObject[SceneQueries.StackHandles];
+                uint total;
+                NativeCallStatus status;
+                fixed (NativeObject* output = first)
+                    status = api.InstantiatePrefab(Utf8SpanExtensions.ToUtf8Span(data, bytes.Length), &transform, parent.Native, output, (uint)first.Length, &total);
+                if (status != NativeCallStatus.Success)
+                    SceneApi.ThrowIfFailed(status, $"Spawning prefab '{prefab.Path}'");
+
+                if (total <= (uint)first.Length)
+                    return SceneQueries.ToObjects(first[..(int)total]);
+
+                var all = new NativeObject[total];
+                fixed (NativeObject* output = all)
+                    status = api.TakeInstantiatedRoots(output, (uint)all.Length, &total);
+                if (status != NativeCallStatus.Success)
+                    SceneApi.ThrowIfFailed(status, $"Reading the roots of prefab '{prefab.Path}'");
+
+                return SceneQueries.ToObjects(all.AsSpan(0, (int)Math.Min(total, (uint)all.Length)));
             }
         }
         finally
@@ -190,7 +208,7 @@ public static class Assets
                         $"The engine has no resource type '{resourceType}'. Is the plugin that loads it part of the project?", (int)status);
                 }
 
-                SceneApi.ThrowIfFailed(status, preload ? $"Preloading '{path}'" : $"Reading the state of '{path}'");
+                SceneApi.ThrowIfFailed(status, preload ? "Preloading" : "Reading the state of", path);
                 return (AssetState)state;
             }
         }
@@ -201,14 +219,6 @@ public static class Assets
         }
     }
 
-    private readonly unsafe struct PrefabQuery(Utf8Span prefab, Transform transform, NativeObject parent) : IHandleQuery
-    {
-        public NativeCallStatus Call(in SceneApi api, NativeObject* pOut, uint capacity, uint* pTotal)
-        {
-            Transform copy = transform;
-            return api.InstantiatePrefab(prefab, &copy, parent, pOut, capacity, pTotal);
-        }
-    }
 }
 
 public static class MaterialExtensions

@@ -633,6 +633,7 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
                 StableHash($"pl-csharp/function/v1:{managedName}|{functionName}") | (1UL << 63),
                 functionName,
                 method.Name,
+                SymbolEqualityComparer.Default.Equals(method.ContainingType, script),
                 method.ReturnsVoid ? "void" : method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 method.Parameters
                     .Select(static parameter => (parameter.Name, parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))
@@ -664,6 +665,8 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
         if (method.DeclaredAccessibility == Accessibility.Private &&
             !SymbolEqualityComparer.Default.Equals(method.ContainingType, script))
             return "a private method of a base class is not reachable from the script";
+        if (method.MethodKind != MethodKind.Ordinary)
+            return "it must be an ordinary method, not an explicit interface implementation, operator or accessor";
         if (method.IsStatic)
             return "it must be an instance method";
         if (method.IsGenericMethod)
@@ -1091,15 +1094,18 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
         {
             source.Append("        internal object? __PlasmaInvokeFunction_")
                 .Append(function.Id.ToString("X16", CultureInfo.InvariantCulture))
-                .AppendLine("(global::System.ReadOnlySpan<object?> arguments)");
+                .AppendLine("(global::System.ReadOnlySpan<object?> __plasmaArguments)");
             source.AppendLine("        {");
+
+            // An inherited method is called through base., so an overload the script declares with the same name
+            // cannot capture the call. The script's own methods are called through this.
             var call = new StringBuilder();
-            call.Append(EscapeIdentifier(function.MethodName)).Append('(');
+            call.Append(function.DeclaredOnScript ? "this." : "base.").Append(EscapeIdentifier(function.MethodName)).Append('(');
             for (int index = 0; index < function.Parameters.Count; ++index)
             {
                 if (index > 0)
                     call.Append(", ");
-                call.Append('(').Append(function.Parameters[index].QualifiedType).Append(")arguments[")
+                call.Append('(').Append(function.Parameters[index].QualifiedType).Append(")__plasmaArguments[")
                     .Append(index.ToString(CultureInfo.InvariantCulture)).Append("]!");
             }
             call.Append(')');
@@ -1548,12 +1554,14 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
             ulong id,
             string name,
             string methodName,
+            bool declaredOnScript,
             string qualifiedReturnType,
             IReadOnlyList<(string Name, string QualifiedType)> parameters)
         {
             Id = id;
             Name = name;
             MethodName = methodName;
+            DeclaredOnScript = declaredOnScript;
             QualifiedReturnType = qualifiedReturnType;
             Parameters = parameters;
         }
@@ -1561,6 +1569,8 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
         public ulong Id { get; }
         public string Name { get; }
         public string MethodName { get; }
+        /// <summary>False for a method inherited from a base class, which the bridge calls through <c>base.</c>.</summary>
+        public bool DeclaredOnScript { get; }
         /// <summary>"void" when the method returns nothing.</summary>
         public string QualifiedReturnType { get; }
         public IReadOnlyList<(string Name, string QualifiedType)> Parameters { get; }

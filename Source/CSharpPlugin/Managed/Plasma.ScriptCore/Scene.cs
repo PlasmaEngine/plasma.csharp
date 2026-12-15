@@ -22,11 +22,14 @@ internal enum ComponentSearchFlags : uint
 }
 
 /// <summary>Everything needed to create a game object. Unset members keep the engine defaults.</summary>
+/// <remarks><c>default(ObjectDesc)</c> and <c>new ObjectDesc()</c> are the same: an active, dynamic object with no
+/// rotation and a scale of one. The fields are stored so that a zeroed value means those defaults.</remarks>
 public record struct ObjectDesc
 {
-    public ObjectDesc()
-    {
-    }
+    private Quat _rotation;
+    private Vec3? _scale;
+    private bool _static;
+    private bool _inactive;
 
     public string? Name { get; init; }
     /// <summary>A key unique in the world, for <c>TryGetObjectWithGlobalKey</c>.</summary>
@@ -35,11 +38,34 @@ public record struct ObjectDesc
     public GameObject Parent { get; init; }
     /// <summary>Relative to <see cref="Parent"/>, or the world when there is none.</summary>
     public Vec3 LocalPosition { get; init; }
-    public Quat LocalRotation { get; init; } = Quat.Identity;
-    public Vec3 LocalScale { get; init; } = Vec3.One;
-    /// <summary>Objects that move at run time should be dynamic.</summary>
-    public bool Dynamic { get; init; } = true;
-    public bool Active { get; init; } = true;
+
+    /// <summary>Defaults to no rotation.</summary>
+    public Quat LocalRotation
+    {
+        readonly get => _rotation == default ? Quat.Identity : _rotation;
+        init => _rotation = value;
+    }
+
+    /// <summary>Defaults to one on every axis.</summary>
+    public Vec3 LocalScale
+    {
+        readonly get => _scale ?? Vec3.One;
+        init => _scale = value;
+    }
+
+    /// <summary>Objects that move at run time should be dynamic. Defaults to true.</summary>
+    public bool Dynamic
+    {
+        readonly get => !_static;
+        init => _static = !value;
+    }
+
+    /// <summary>Defaults to true.</summary>
+    public bool Active
+    {
+        readonly get => !_inactive;
+        init => _inactive = !value;
+    }
 }
 
 /// <summary>The children of a game object, for <c>foreach</c>. Enumerating allocates nothing.</summary>
@@ -54,7 +80,9 @@ public readonly struct GameObjectChildren
     public Enumerator GetEnumerator() => new(_parent);
 
     /// <summary>A snapshot of the children when enumeration starts.</summary>
-    public struct Enumerator : IDisposable
+    /// <remarks>A ref struct, so the pooled array it rents has one owner: it cannot be boxed, stored or
+    /// kept across an <c>await</c>, and <c>foreach</c> disposes it.</remarks>
+    public ref struct Enumerator
     {
         private NativeObject[]? _items;
         private readonly int _count;
@@ -71,8 +99,18 @@ public readonly struct GameObjectChildren
             if (total == 0)
                 return;
 
-            _items = ArrayPool<NativeObject>.Shared.Rent(total);
-            _count = query.Fill(_items);
+            NativeObject[] rented = ArrayPool<NativeObject>.Shared.Rent(total);
+            try
+            {
+                _count = query.Fill(rented);
+            }
+            catch
+            {
+                ArrayPool<NativeObject>.Shared.Return(rented);
+                throw;
+            }
+
+            _items = rented;
         }
 
         public readonly GameObject Current => new(_items![_index]);
@@ -248,7 +286,7 @@ public readonly unsafe partial record struct GameObject
         var query = new ComponentQuery(Native, typeId, search, includeInactive ? ComponentSearchFlags.IncludeInactive : ComponentSearchFlags.None);
         NativeObject first = default;
         uint total = 0;
-        SceneApi.ThrowIfFailed(query.Call(SceneApi.Require(), &first, 1, &total), $"Finding a component of type '{T.NativeTypeName}'");
+        SceneApi.ThrowIfFailed(query.Call(SceneApi.Require(), &first, 1, &total), "Finding a component of type", T.NativeTypeName);
         return total > 0 ? T.FromNative(first) : default;
     }
 
@@ -257,7 +295,7 @@ public readonly unsafe partial record struct GameObject
         // plComponent itself means "any component", which the native side spells as type id 0.
         ulong typeId = typeof(T) == typeof(Component) ? 0 : ComponentTypeId<T>.Get();
         var query = new ComponentQuery(Native, typeId, search, includeInactive ? ComponentSearchFlags.IncludeInactive : ComponentSearchFlags.None);
-        return SceneQueries.Collect(query, stack, $"Finding components of type '{T.NativeTypeName}'");
+        return SceneQueries.Collect(query, stack, "Finding components of type", T.NativeTypeName);
     }
 
     // ---------------------------------------------------------------- lifetime
@@ -437,7 +475,7 @@ public readonly unsafe partial record struct World
         ulong typeId = typeof(T) == typeof(Component) ? 0 : ComponentTypeId<T>.Get();
         var query = new WorldComponentQuery(typeId, includeInactive ? ComponentSearchFlags.IncludeInactive : ComponentSearchFlags.None);
         // Usually more than a handful: go straight to the pooled array.
-        return SceneQueries.Collect(query, Span<NativeObject>.Empty, $"Finding all components of type '{T.NativeTypeName}'");
+        return SceneQueries.Collect(query, Span<NativeObject>.Empty, "Finding all components of type", T.NativeTypeName);
     }
 
     // ---------------------------------------------------------------- services

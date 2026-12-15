@@ -6,6 +6,8 @@ The scripting API is what a `ComponentScript` uses to work with the scene: walk 
 
 All of it runs on the thread that calls the script and needs a script call in progress (a lifecycle method, a message handler, a console command or a `[ScriptFunction]`). Outside one, the calls throw `PlasmaException` with status `Unsupported`.
 
+Each script instance can hold up to 4096 handles to objects and components it did not create. A query that returns more than that is cut short and logs an error: narrow it, for example by name or tag.
+
 ## Hierarchy
 
 | Member | Description |
@@ -91,7 +93,7 @@ Box sizes are half extents. A capsule's `height` is the length of its cylinder p
 
 | `QueryFilter` property | Default | Description |
 | --- | --- | --- |
-| `CollisionLayer` | 0 | The layer the query collides as. |
+| `CollisionLayer` | 0 | The layer the query collides as, 0 to 31. Anything higher throws `ArgumentOutOfRangeException`. |
 | `ShapeTypes` | `All` | Static, dynamic, query, trigger, character, ragdoll, rope, cloth or debris shapes. |
 | `Ignore` | none | Up to four objects to skip, with their children's shapes. `QueryFilter.Ignoring(Owner)` is the usual one. |
 | `IgnoreInitialOverlap` | `false` | Sweeps skip shapes they start inside. |
@@ -144,7 +146,7 @@ void Fire()
 
 ## Camera
 
-`Camera.Main` (or `Camera.TryGetMain`) describes the camera the game view renders with: `Position`, `Forward`, `Up`, `Right`, `FieldOfView`, `NearPlane`, `FarPlane` and `Viewport`. `Camera.ScreenToRay(screenPosition)` gives the ray under a pixel, for example the mouse; `Camera.TryWorldToScreen` goes the other way. There is no main camera in a headless run.
+`Camera.Main` (or `Camera.TryGetMain`) describes the camera the game view renders with: `Position`, `Forward`, `Up`, `Right`, `FieldOfView`, `NearPlane`, `FarPlane` and `Viewport`. `Camera.ScreenToRay(screenPosition)` gives the ray under a pixel of the rendered image, for example the mouse; `Camera.TryWorldToScreen` goes the other way and returns false for points behind the camera. There is no main camera in a headless run.
 
 ## Random numbers and the clock
 
@@ -161,7 +163,7 @@ using (Profile.Scope("Pathfinding"))
 }
 ```
 
-The section shows in the Plasma Profiler on the calling thread. Names are kept for the life of the process: use constant names.
+The section shows in the Plasma Profiler on the calling thread. Names are kept for the life of the process: use constant names. A scope is a `ref struct`, so it can't be held across an `await`; disposing it more than once, or a copy of it, closes the section only once.
 
 ## Maths
 

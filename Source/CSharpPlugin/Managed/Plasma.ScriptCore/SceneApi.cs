@@ -128,6 +128,7 @@ internal unsafe struct SceneApi
     public delegate* unmanaged[Cdecl]<Utf8Span, Utf8Span, uint*, NativeCallStatus> PreloadAsset;
     public delegate* unmanaged[Cdecl]<Utf8Span, Utf8Span, uint*, NativeCallStatus> GetAssetState;
     public delegate* unmanaged[Cdecl]<Utf8Span, Transform*, NativeObject, NativeObject*, uint, uint*, NativeCallStatus> InstantiatePrefab;
+    public delegate* unmanaged[Cdecl]<NativeObject*, uint, uint*, NativeCallStatus> TakeInstantiatedRoots;
     public delegate* unmanaged[Cdecl]<NativeObject, uint, Utf8Span, NativeCallStatus> SetMeshMaterial;
 
     public delegate* unmanaged[Cdecl]<SceneCameraInfo*, NativeCallStatus> GetMainCamera;
@@ -233,6 +234,14 @@ internal unsafe struct SceneApi
     {
         if (status != NativeCallStatus.Success)
             throw new PlasmaException($"{operation} failed with status {status}.", (int)status);
+    }
+
+    /// <summary>As <see cref="ThrowIfFailed(NativeCallStatus, string)"/>, naming <paramref name="subject"/>. The message is
+    /// only built on failure, so per-frame callers allocate nothing.</summary>
+    internal static void ThrowIfFailed(NativeCallStatus status, string operation, string? subject)
+    {
+        if (status != NativeCallStatus.Success)
+            throw new PlasmaException($"{operation} '{subject}' failed with status {status}.", (int)status);
     }
 }
 

@@ -538,8 +538,11 @@ struct plCSharpSceneApiV1
   plCSharpStatus(PL_CSHARP_CALL* m_PreloadAsset)(plCSharpUtf8Span resourceType, plCSharpUtf8Span asset, plUInt32* out_pState) = nullptr;
   plCSharpStatus(PL_CSHARP_CALL* m_GetAssetState)(plCSharpUtf8Span resourceType, plCSharpUtf8Span asset, plUInt32* out_pState) = nullptr;
   /// Instantiates a prefab. With a parent, the transform is local to it; otherwise global. Returns the created root objects.
+  /// Never call it again to fetch roots that did not fit: that spawns the prefab a second time. Use m_TakeInstantiatedRoots.
   plCSharpStatus(PL_CSHARP_CALL* m_InstantiatePrefab)(plCSharpUtf8Span prefab, const plCSharpDebugTransform* pTransform, plCSharpObjectHandle parent,
     plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  /// All root objects of the last prefab this thread instantiated, still alive. Spawns nothing; returns them once.
+  plCSharpStatus(PL_CSHARP_CALL* m_TakeInstantiatedRoots)(plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
   /// Sends plMsgSetMeshMaterial to an object (and its components) or one component.
   plCSharpStatus(PL_CSHARP_CALL* m_SetMeshMaterial)(plCSharpObjectHandle target, plUInt32 uiSlot, plCSharpUtf8Span material) = nullptr;
 
