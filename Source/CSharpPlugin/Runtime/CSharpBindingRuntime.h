@@ -26,6 +26,19 @@ public:
     const plCSharpValue* pArguments, plUInt32 uiArgumentCount, plCSharpValue* out_pResult);
   plCSharpStatus ReleaseValue(plCSharpValue* pValue) const;
 
+  /// Hands a native object to managed code: registers it and tracks it on the calling script's borrowed handles.
+  /// A null object gives an empty handle. Fails outside a script call and for objects of another world.
+  static plResult ExportObject(void* pObject, const plRTTI* pType, plCSharpObjectHandle& out_handle);
+
+  /// Resolves a handle to an object of the calling script's world: InstanceNotFound for a deleted object,
+  /// InvalidArgument for an empty handle or an object of another world.
+  static plCSharpStatus ResolveInScope(plCSharpObjectHandle handle, void*& out_pObject, const plRTTI*& out_pType);
+
+  /// Sets member properties of a reflected object from (binding property id, value) pairs, converting each value
+  /// like a property setter call does. Ids of properties the object's type does not have fail with MemberNotFound.
+  plCSharpStatus SetPropertiesById(void* pObject, const plRTTI* pType, const plUInt64* pPropertyIds,
+    const plCSharpValue* pValues, plUInt32 uiCount);
+
 private:
   /// What a binding id calls, resolved once per snapshot so a call is one hash lookup.
   struct CallPlan

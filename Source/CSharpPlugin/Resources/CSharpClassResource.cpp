@@ -215,6 +215,60 @@ namespace
         }
       }
 
+      // [ScriptFunction] methods follow the lifecycle slots. A function whose types this build cannot
+      // pass is skipped; the rest of the script still loads.
+      if (const plVariant* pFunctions = type.GetValue("functions");
+        pFunctions != nullptr && pFunctions->IsA<plVariantArray>())
+      {
+        for (const plVariant& functionValue : pFunctions->Get<plVariantArray>())
+        {
+          if (!functionValue.IsA<plVariantDictionary>())
+            continue;
+
+          const auto& function = functionValue.Get<plVariantDictionary>();
+          plUInt64 uiFunctionId = 0;
+          plString sName;
+          plString sReturnType;
+          if (!ReadHexId(function, "id", uiFunctionId) ||
+              !ReadString(function, "name", sName) ||
+              !ReadString(function, "returnType", sReturnType) ||
+              uiFunctionId < plComponent_ScriptBaseClassFunctions::Count)
+          {
+            return PL_FAILURE;
+          }
+
+          if (sReturnType == "System.Void")
+            sReturnType.Clear();
+
+          bool bSupported = sReturnType.IsEmpty() || plCSharpFunctionProperty::GetReflectedType(sReturnType) != nullptr;
+          plHybridArray<plString, 8> parameterTypes;
+          if (const plVariant* pParameters = function.GetValue("parameters");
+            pParameters != nullptr && pParameters->IsA<plVariantArray>())
+          {
+            for (const plVariant& parameterValue : pParameters->Get<plVariantArray>())
+            {
+              plString sManagedType;
+              if (!parameterValue.IsA<plVariantDictionary>() ||
+                  !ReadString(parameterValue.Get<plVariantDictionary>(), "managedType", sManagedType))
+              {
+                return PL_FAILURE;
+              }
+
+              bSupported = bSupported && plCSharpFunctionProperty::GetReflectedType(sManagedType) != nullptr;
+              parameterTypes.PushBack(sManagedType);
+            }
+          }
+
+          if (!bSupported)
+          {
+            plLog::Warning("C# script function '{}' is skipped: one of its types cannot be passed from native code.", sName);
+            continue;
+          }
+
+          out_functions.PushBack(PL_SCRIPT_NEW(plCSharpFunctionProperty, sName, uiFunctionId, sReturnType, parameterTypes));
+        }
+      }
+
       if (const plVariant* pMessages = type.GetValue("messages");
         pMessages != nullptr && pMessages->IsA<plVariantArray>())
       {
@@ -670,13 +724,12 @@ plResourceLoadDesc plCSharpClassResource::UpdateContent(plStreamReader* pStream)
   else
     DeleteScriptType();
   m_pClassData = pClassData;
-  // Lifecycle entry points are declared on plComponent. CreateScriptType uses the
-  // supplied base type's reflected functions to map the sparse backend function
-  // list into plComponent_ScriptBaseClassFunctions slots, so passing
-  // plScriptComponent here would silently discard Initialize,
-  // OnSimulationStarted, Update, and the other lifecycle methods.
+  // The function list already holds each lifecycle method at its plComponent_ScriptBaseClassFunctions
+  // slot, followed by the [ScriptFunction] methods. CreateScriptType would keep only the functions named
+  // like a plComponent base-class function and drop the rest, so the type is built here instead.
+  // The parent must stay plComponent: the lifecycle entry points are declared there.
   if (!bRetainRuntimeType)
-    CreateScriptType(sRuntimeTypeName, plGetStaticRTTI<plComponent>(),
+    m_pType = PL_SCRIPT_NEW(plScriptRTTI, sRuntimeTypeName, plGetStaticRTTI<plComponent>(),
       std::move(functions), std::move(messageHandlers));
 
   result.m_State = plResourceState::Loaded;

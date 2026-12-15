@@ -7,6 +7,7 @@
 #include <CSharpPlugin/Runtime/CSharpFunctionProperty.h>
 #include <CSharpPlugin/Runtime/CSharpObjectRegistry.h>
 #include <CSharpPlugin/Runtime/CSharpProjectRuntime.h>
+#include <CSharpPlugin/Runtime/CSharpSceneApi.h>
 #include <Core/World/Component.h>
 #include <Core/World/GameObject.h>
 #include <Core/Scripting/ScriptAttributes.h>
@@ -540,6 +541,7 @@ plCSharpHost::plCSharpHost()
 plCSharpHost::~plCSharpHost()
 {
   Shutdown();
+  plCSharpSceneApi::Shutdown();
   plCSharpBindingRuntime::GetSingleton().Shutdown();
 
   // CoreCLR and hostfxr are process-lifetime once initialized. Do not FreeLibrary hostfxr here.
@@ -1137,6 +1139,15 @@ plCSharpStatus PL_CSHARP_CALL plCSharpHost::NativeQueryExtension(
       return plCSharpStatus::Unsupported;
 
     *out_ppApi = const_cast<plCSharpConsoleApiV1*>(plCSharpConsoleRegistry::GetConsoleApi());
+    return plCSharpStatus::Success;
+  }
+
+  if (sName == "Plasma.Scene")
+  {
+    if (uiMinimumVersion > 1)
+      return plCSharpStatus::Unsupported;
+
+    *out_ppApi = const_cast<plCSharpSceneApiV1*>(plCSharpSceneApi::GetApi());
     return plCSharpStatus::Success;
   }
 

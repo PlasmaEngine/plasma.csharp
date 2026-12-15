@@ -20,6 +20,9 @@ static_assert(sizeof(plVec4) == 16);
 static_assert(sizeof(plQuat) == 16);
 static_assert(sizeof(plColor) == 16);
 static_assert(sizeof(plTransform) == 40);
+static_assert(sizeof(plMat3) == 36);
+static_assert(sizeof(plMat4) == 64);
+static_assert(sizeof(plUuid) == 16);
 
 namespace
 {
@@ -126,6 +129,12 @@ namespace
         return ReadTaggedBytes<plColor>(value, pData, out_value);
       case plCSharpByteSpanType::Transform:
         return ReadTaggedBytes<plTransform>(value, pData, out_value);
+      case plCSharpByteSpanType::Mat3:
+        return ReadTaggedBytes<plMat3>(value, pData, out_value);
+      case plCSharpByteSpanType::Mat4:
+        return ReadTaggedBytes<plMat4>(value, pData, out_value);
+      case plCSharpByteSpanType::Uuid:
+        return ReadTaggedBytes<plUuid>(value, pData, out_value);
       default:
         return PL_FAILURE;
     }
@@ -291,6 +300,15 @@ namespace
             return PL_SUCCESS;
           case plVariantType::Transform:
             out_value = *static_cast<const plTransform*>(pData);
+            return PL_SUCCESS;
+          case plVariantType::Matrix3:
+            out_value = *static_cast<const plMat3*>(pData);
+            return PL_SUCCESS;
+          case plVariantType::Matrix4:
+            out_value = *static_cast<const plMat4*>(pData);
+            return PL_SUCCESS;
+          case plVariantType::Uuid:
+            out_value = *static_cast<const plUuid*>(pData);
             return PL_SUCCESS;
           default:
             out_value.CopyTypedObject(pData, pExpectedType);
@@ -500,6 +518,21 @@ namespace
       {
         const plTransform& data = value.Get<plTransform>();
         return AllocateResultBytes(plCSharpValueKind::ByteSpan, &data, sizeof(data), out_value, plCSharpByteSpanType::Transform);
+      }
+      case plVariantType::Matrix3:
+      {
+        const plMat3& data = value.Get<plMat3>();
+        return AllocateResultBytes(plCSharpValueKind::ByteSpan, &data, sizeof(data), out_value, plCSharpByteSpanType::Mat3);
+      }
+      case plVariantType::Matrix4:
+      {
+        const plMat4& data = value.Get<plMat4>();
+        return AllocateResultBytes(plCSharpValueKind::ByteSpan, &data, sizeof(data), out_value, plCSharpByteSpanType::Mat4);
+      }
+      case plVariantType::Uuid:
+      {
+        const plUuid& data = value.Get<plUuid>();
+        return AllocateResultBytes(plCSharpValueKind::ByteSpan, &data, sizeof(data), out_value, plCSharpByteSpanType::Uuid);
       }
       case plVariantType::TypedPointer:
       {
@@ -718,6 +751,81 @@ plCSharpStatus plCSharpBindingRuntime::ReleaseValue(plCSharpValue* pValue) const
   return plCSharpStatus::Success;
 }
 
+plResult plCSharpBindingRuntime::ExportObject(void* pObject, const plRTTI* pType, plCSharpObjectHandle& out_handle)
+{
+  out_handle = {};
+  if (pObject == nullptr)
+    return PL_SUCCESS;
+
+  plCSharpValue value;
+  PL_SUCCEED_OR_RETURN(ConvertObjectPointerToValue(pObject, pType, value));
+
+  out_handle.m_uiValue = value.m_uiPayload0;
+  out_handle.m_uiGeneration = value.m_uiPayload1;
+  out_handle.m_uiKind = static_cast<plUInt32>(plCSharpDecodeObjectKind(value.m_Flags));
+  return PL_SUCCESS;
+}
+
+plCSharpStatus plCSharpBindingRuntime::ResolveInScope(plCSharpObjectHandle handle, void*& out_pObject, const plRTTI*& out_pType)
+{
+  out_pObject = nullptr;
+  out_pType = nullptr;
+  if (plCSharpExecutionScope::GetCurrentWorld() == nullptr)
+    return plCSharpStatus::NotInitialized;
+  if (handle.m_uiValue == 0)
+    return plCSharpStatus::InvalidArgument;
+
+  if (plCSharpObjectRegistry::GetSingleton().ResolveObject(handle, out_pObject, out_pType) != plCSharpStatus::Success)
+    return plCSharpStatus::InstanceNotFound;
+
+  if (!IsObjectInCurrentWorld(out_pObject, out_pType))
+  {
+    out_pObject = nullptr;
+    out_pType = nullptr;
+    return plCSharpStatus::InvalidArgument;
+  }
+
+  return plCSharpStatus::Success;
+}
+
+plCSharpStatus plCSharpBindingRuntime::SetPropertiesById(void* pObject, const plRTTI* pType, const plUInt64* pPropertyIds,
+  const plCSharpValue* pValues, plUInt32 uiCount)
+{
+  if (pObject == nullptr || pType == nullptr || (uiCount > 0 && (pPropertyIds == nullptr || pValues == nullptr)))
+    return plCSharpStatus::InvalidArgument;
+
+  plSharedPtr<SnapshotData> pSnapshot;
+  {
+    PL_LOCK(m_Mutex);
+    if (m_bPluginChangesInProgress || !EnsureSnapshotLocked())
+      return plCSharpStatus::NotInitialized;
+
+    pSnapshot = m_pSnapshot;
+  }
+
+  for (plUInt32 i = 0; i < uiCount; ++i)
+  {
+    const CallPlan* pPlan = pSnapshot->m_Plans.GetValue(pPropertyIds[i]);
+    if (pPlan == nullptr || pPlan->m_pProperty == nullptr || pPlan->m_pDeclaringType == nullptr ||
+        pPlan->m_pProperty->m_Category != plPropertyCategory::Member || !pType->IsDerivedFrom(pPlan->m_pDeclaringType))
+    {
+      return plCSharpStatus::MemberNotFound;
+    }
+
+    const plScriptBindingPropertyDesc& property = *pPlan->m_pProperty;
+    if (property.m_Flags.IsSet(plPropertyFlags::ReadOnly))
+      continue;
+
+    plVariant value;
+    if (ConvertValueToVariant(pValues[i], property.m_pProperty->GetSpecificType(), property.m_Flags, value).Failed())
+      return plCSharpStatus::InvalidValue;
+
+    plReflectionUtils::SetMemberPropertyValue(static_cast<const plAbstractMemberProperty*>(property.m_pProperty), pObject, value);
+  }
+
+  return plCSharpStatus::Success;
+}
+
 void plCSharpBindingRuntime::PluginEventHandler(
   const plPluginEvent& eventData)
 {
@@ -870,7 +978,8 @@ plCSharpStatus plCSharpBindingRuntime::InvokeProperty(
   const plScriptBindingPropertyDesc& property, const plRTTI* pDeclaringType, plCSharpObjectHandle target,
   const plCSharpValue* pArguments, plUInt32 uiArgumentCount, plCSharpValue* out_pResult)
 {
-  if (property.m_Category != plPropertyCategory::Member)
+  const bool bList = property.m_Category == plPropertyCategory::Array || property.m_Category == plPropertyCategory::Set;
+  if (property.m_Category != plPropertyCategory::Member && !bList)
     return plCSharpStatus::Unsupported;
 
   void* pInstance = nullptr;
@@ -882,6 +991,33 @@ plCSharpStatus plCSharpBindingRuntime::InvokeProperty(
 
   if (pDeclaringType == nullptr || pTargetType == nullptr || !pTargetType->IsDerivedFrom(pDeclaringType))
     return plCSharpStatus::InvalidArgument;
+
+  // Arrays and sets are read-only from C#: a getter returns a copy of the elements as a value array.
+  if (bList)
+  {
+    if (uiArgumentCount != 0)
+      return plCSharpStatus::Unsupported;
+
+    plVariantArray elements;
+    if (property.m_Category == plPropertyCategory::Array)
+    {
+      const auto* pArray = static_cast<const plAbstractArrayProperty*>(property.m_pProperty);
+      const plUInt32 uiCount = pArray->GetCount(pInstance);
+      elements.Reserve(uiCount);
+      for (plUInt32 i = 0; i < uiCount; ++i)
+        elements.PushBack(plReflectionUtils::GetArrayPropertyValue(pArray, pInstance, i));
+    }
+    else
+    {
+      plDynamicArray<plVariant> values;
+      static_cast<const plAbstractSetProperty*>(property.m_pProperty)->GetValues(pInstance, values);
+      elements = values;
+    }
+
+    return ConvertVariantToValue(elements, *out_pResult).Succeeded()
+             ? plCSharpStatus::Success
+             : plCSharpStatus::InvalidValue;
+  }
 
   const auto* pMember = static_cast<const plAbstractMemberProperty*>(property.m_pProperty);
   if (uiArgumentCount == 0)

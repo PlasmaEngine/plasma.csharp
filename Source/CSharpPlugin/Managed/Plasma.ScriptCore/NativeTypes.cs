@@ -221,7 +221,7 @@ public readonly record struct Vec4(float X, float Y, float Z, float W)
 
 /// <summary>A rotation. <c>a * b</c> rotates by <c>b</c> first, then by <c>a</c>, as in the engine.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public readonly record struct Quat(float X, float Y, float Z, float W)
+public readonly partial record struct Quat(float X, float Y, float Z, float W)
 {
     public static Quat Identity => new(0, 0, 0, 1);
 

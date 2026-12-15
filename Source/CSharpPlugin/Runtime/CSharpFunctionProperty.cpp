@@ -240,14 +240,88 @@ plCSharpFunctionProperty::plCSharpFunctionProperty(
 {
 }
 
+plCSharpFunctionProperty::plCSharpFunctionProperty(plStringView sName, plUInt64 uiFunctionId,
+  plStringView sReturnManagedType, plArrayPtr<const plString> parameterManagedTypes)
+  : plScriptFunctionProperty(sName)
+  , m_uiMethodId(uiFunctionId)
+  , m_bScriptFunction(true)
+  , m_sReturnManagedType(sReturnManagedType)
+  , m_pReturnType(GetReflectedType(sReturnManagedType))
+{
+  m_ParameterTypes.Reserve(parameterManagedTypes.GetCount());
+  for (const plString& sType : parameterManagedTypes)
+    m_ParameterTypes.PushBack(GetReflectedType(sType));
+}
+
+const plRTTI* plCSharpFunctionProperty::GetReflectedType(plStringView sManagedType)
+{
+  if (sManagedType == "System.Boolean")
+    return plGetStaticRTTI<bool>();
+  if (sManagedType == "System.Int32")
+    return plGetStaticRTTI<plInt32>();
+  if (sManagedType == "System.Int64")
+    return plGetStaticRTTI<plInt64>();
+  if (sManagedType == "System.Single")
+    return plGetStaticRTTI<float>();
+  if (sManagedType == "System.Double")
+    return plGetStaticRTTI<double>();
+  if (sManagedType == "System.String")
+    return plGetStaticRTTI<plString>();
+  if (sManagedType == "Plasma.Time")
+    return plGetStaticRTTI<plTime>();
+  if (sManagedType == "Plasma.Angle")
+    return plGetStaticRTTI<plAngle>();
+  if (sManagedType == "Plasma.Vec2")
+    return plGetStaticRTTI<plVec2>();
+  if (sManagedType == "Plasma.Vec3")
+    return plGetStaticRTTI<plVec3>();
+  if (sManagedType == "Plasma.Vec4")
+    return plGetStaticRTTI<plVec4>();
+  if (sManagedType == "Plasma.Quat")
+    return plGetStaticRTTI<plQuat>();
+  if (sManagedType == "Plasma.Color")
+    return plGetStaticRTTI<plColor>();
+  if (sManagedType == "Plasma.Transform")
+    return plGetStaticRTTI<plTransform>();
+  if (sManagedType == "Plasma.GameObject")
+    return plGetStaticRTTI<plGameObject>();
+  if (sManagedType == "Plasma.Component")
+    return plGetStaticRTTI<plComponent>();
+  return nullptr;
+}
+
+plBitflags<plPropertyFlags> plCSharpFunctionProperty::GetFlags(const plRTTI* pType)
+{
+  if (pType == nullptr)
+    return plPropertyFlags::Void;
+  if (pType == plGetStaticRTTI<plGameObject>() || pType == plGetStaticRTTI<plComponent>())
+    return plPropertyFlags::Class | plPropertyFlags::Pointer;
+  return plPropertyFlags::StandardType;
+}
+
+const plRTTI* plCSharpFunctionProperty::GetReturnType() const
+{
+  return m_pReturnType;
+}
+
+plBitflags<plPropertyFlags> plCSharpFunctionProperty::GetReturnFlags() const
+{
+  return GetFlags(m_pReturnType);
+}
+
 plUInt32 plCSharpFunctionProperty::GetArgumentCount() const
 {
+  if (m_bScriptFunction)
+    return m_ParameterTypes.GetCount();
   return m_uiMethodId == plComponent_ScriptBaseClassFunctions::Update ? 1 : 0;
 }
 
 const plRTTI* plCSharpFunctionProperty::GetArgumentType(
   plUInt32 uiParamIndex) const
 {
+  if (m_bScriptFunction)
+    return uiParamIndex < m_ParameterTypes.GetCount() ? m_ParameterTypes[uiParamIndex] : nullptr;
+
   return m_uiMethodId == plComponent_ScriptBaseClassFunctions::Update &&
              uiParamIndex == 0
            ? plGetStaticRTTI<plTime>()
@@ -257,18 +331,35 @@ const plRTTI* plCSharpFunctionProperty::GetArgumentType(
 plBitflags<plPropertyFlags> plCSharpFunctionProperty::GetArgumentFlags(
   plUInt32 uiParamIndex) const
 {
-  return m_uiMethodId == plComponent_ScriptBaseClassFunctions::Update &&
-             uiParamIndex == 0
-           ? plPropertyFlags::StandardType
-           : plPropertyFlags::Void;
+  return GetFlags(GetArgumentType(uiParamIndex));
 }
 
 void plCSharpFunctionProperty::Execute(
   void* pInstance, plArrayPtr<plVariant> arguments, plVariant& out_returnValue) const
 {
-  PL_IGNORE_UNUSED(out_returnValue);
-
   auto* pCSharpInstance = static_cast<plCSharpInstance*>(pInstance);
+  if (m_bScriptFunction)
+  {
+    out_returnValue = plVariant();
+    if (arguments.GetCount() != m_ParameterTypes.GetCount())
+    {
+      plLog::Error("C# script function '{}' takes {} argument(s), not {}.",
+        GetPropertyName(), m_ParameterTypes.GetCount(), arguments.GetCount());
+      return;
+    }
+
+    pCSharpInstance->InvokeFunction(m_uiMethodId, GetPropertyName(), arguments, m_sReturnManagedType, out_returnValue)
+      .IgnoreResult();
+
+    // Managed integers and floats come back as 64-bit values; hand callers the declared type.
+    if (out_returnValue.IsValid() && m_pReturnType != nullptr &&
+        GetFlags(m_pReturnType).IsSet(plPropertyFlags::StandardType) &&
+        out_returnValue.GetType() != m_pReturnType->GetVariantType())
+    {
+      out_returnValue = out_returnValue.ConvertTo(m_pReturnType->GetVariantType());
+    }
+    return;
+  }
   plTime deltaTime = plTime::MakeZero();
   if (m_uiMethodId == plComponent_ScriptBaseClassFunctions::Update &&
       !arguments.IsEmpty() && arguments[0].IsA<plTime>())

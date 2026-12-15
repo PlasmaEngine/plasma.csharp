@@ -494,6 +494,82 @@ plResult plCSharpInstance::InvokeLifecycle(plUInt64 uiMethodId, plTime deltaTime
   return PL_SUCCESS;
 }
 
+plResult plCSharpInstance::InvokeFunction(plUInt64 uiFunctionId, plStringView sFunctionName,
+  plArrayPtr<const plVariant> arguments, plStringView sReturnManagedType, plVariant& out_returnValue)
+{
+  out_returnValue = plVariant();
+  const plCSharpManagedApiV1* pApi = plCSharpProjectRuntime::GetSingleton().GetManagedApi();
+  if (pApi == nullptr || m_uiInstance == 0)
+    return PL_FAILURE;
+
+  CallFrame frame;
+  plCSharpStatus status = plCSharpStatus::Success;
+  {
+    plCSharpExecutionScope scope(GetWorld(), &m_BorrowedHandles);
+
+    // Managed values point into these variants, so they stay alive until the call returns.
+    plHybridArray<plVariant, 8> resolved;
+    plHybridArray<plCSharpValue, 8> managedArguments;
+    resolved.SetCount(arguments.GetCount());
+    managedArguments.SetCount(arguments.GetCount());
+    for (plUInt32 i = 0; i < arguments.GetCount(); ++i)
+    {
+      resolved[i] = arguments[i];
+      if (arguments[i].IsA<plGameObjectHandle>())
+      {
+        plGameObject* pObject = nullptr;
+        resolved[i] = GetWorld() != nullptr && GetWorld()->TryGetObject(arguments[i].Get<plGameObjectHandle>(), pObject)
+                        ? plVariant(plTypedPointer(pObject, plGetStaticRTTI<plGameObject>()))
+                        : plVariant();
+      }
+      else if (arguments[i].IsA<plComponentHandle>())
+      {
+        plComponent* pComponent = nullptr;
+        resolved[i] = GetWorld() != nullptr && GetWorld()->TryGetComponent(arguments[i].Get<plComponentHandle>(), pComponent)
+                        ? plVariant(plTypedPointer(pComponent, pComponent->GetDynamicRTTI()))
+                        : plVariant();
+      }
+
+      if (VariantToManagedValue(resolved[i], managedArguments[i]).Failed())
+      {
+        plLog::Error("C# script function '{}' argument {} has unsupported native value type '{}'.",
+          sFunctionName, i, arguments[i].GetType());
+        return PL_FAILURE;
+      }
+    }
+
+    plCSharpValue result;
+    EnterCall(frame);
+    status = pApi->m_InvokeMethod(m_uiInstance, uiFunctionId, managedArguments.GetData(), managedArguments.GetCount(), &result);
+
+    // Returned objects are borrowed handles of this scope, so they are resolved before it closes.
+    if (status == plCSharpStatus::Success && !sReturnManagedType.IsEmpty() && sReturnManagedType != "System.Void")
+      out_returnValue = ManagedValueToVariant(result, sReturnManagedType);
+    if ((static_cast<plUInt32>(result.m_Flags) & static_cast<plUInt32>(plCSharpValueFlags::ManagedOwned)) != 0)
+      pApi->m_ReleaseValue(&result);
+  }
+
+  // The script deleted its own component: this instance no longer exists.
+  if (frame.m_bDestroyed)
+    return status == plCSharpStatus::Success ? PL_SUCCESS : PL_FAILURE;
+
+  LeaveCall(frame);
+
+  if (status != plCSharpStatus::Success)
+  {
+    if (plCSharpHost* pHost = plCSharpHost::GetSingleton())
+    {
+      plStringBuilder operation;
+      operation.SetFormat("script '{}', function '{}' on game object '{}'",
+        m_pClassData->m_sManagedName, sFunctionName, m_sOwnerName);
+      pHost->LogManagedError(operation, status);
+    }
+    return PL_FAILURE;
+  }
+
+  return PL_SUCCESS;
+}
+
 plResult plCSharpInstance::DispatchMessage(
   plUInt64 uiMessageHandlerId, plStringView sPayloadJson)
 {
