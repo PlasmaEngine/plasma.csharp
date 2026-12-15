@@ -16,6 +16,18 @@ public sealed class PlasmaScriptAttribute : Attribute
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, Inherited = true)]
 public sealed class ExposeAttribute : Attribute;
 
+/// <summary>
+/// Makes a public instance method of a script callable from outside C#: visual scripts and other script
+/// languages see it as a function of the script component. Parameters and the return value can be numbers,
+/// <c>bool</c>, <c>string</c>, the maths value types, <see cref="GameObject"/> and <see cref="Component"/>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class ScriptFunctionAttribute : Attribute
+{
+    /// <summary>The name other scripts call it by. Defaults to the method name.</summary>
+    public string? Name { get; set; }
+}
+
 /// <summary>Marks a method taking one generated message value as a native message handler.</summary>
 [AttributeUsage(AttributeTargets.Method, Inherited = true)]
 public sealed class MessageHandlerAttribute : Attribute;

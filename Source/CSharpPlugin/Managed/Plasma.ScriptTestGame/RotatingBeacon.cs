@@ -21,6 +21,14 @@ public sealed partial class RotatingBeacon : ComponentScript
     [Expose, Range(0.0, 720.0), Category("Motion"), Tooltip("Turn rate in degrees per second.")]
     public float DegreesPerSecond { get; set; } = 90.0f;
 
+    /// <summary>Callable from other scripts and visual scripts: speeds the beacon up and returns the new rate.</summary>
+    [ScriptFunction]
+    public float Boost(float extraDegreesPerSecond)
+    {
+        DegreesPerSecond += extraDegreesPerSecond;
+        return DegreesPerSecond;
+    }
+
     [Expose]
     public bool Enabled { get; set; } = true;
 

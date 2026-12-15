@@ -198,10 +198,7 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                 source.Append("    [global::Plasma.GeneratedMessage(\"")
                     .Append(Escape(message.TypeName))
                     .AppendLine("\")]");
-                source.Append("    public readonly partial record struct ")
-                    .Append(Identifier(TypeName(message.TypeName)))
-                    .AppendLine();
-                source.AppendLine("    {");
+                var members = new List<(BindingProperty Property, string Type, string Name)>();
                 foreach (string propertyId in message.Properties)
                 {
                     if (!_propertiesById.TryGetValue(propertyId, out BindingProperty? property))
@@ -218,12 +215,50 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                         continue;
                     }
 
+                    members.Add((property, propertyType, Identifier(PropertyName(property.NativeName))));
+                }
+
+                // Typed when every property has a writer: such a message is sent without JSON and can be posted.
+                List<string>? writes = new();
+                foreach ((BindingProperty property, string propertyType, string name) in members)
+                {
+                    string? write = MessageWrite(Classify(propertyType, property.ValueTypeName), property.Id, "this." + name);
+                    if (write is null)
+                    {
+                        writes = null;
+                        break;
+                    }
+
+                    writes.Add(write);
+                }
+
+                bool typed = writes is not null && members.Count <= 32;
+                source.Append("    public readonly partial record struct ")
+                    .Append(Identifier(TypeName(message.TypeName)));
+                if (typed)
+                    source.Append(" : global::Plasma.INativeMessage");
+                source.AppendLine();
+                source.AppendLine("    {");
+                foreach ((_, string propertyType, string name) in members)
+                {
                     source.Append("        public ")
                         .Append(propertyType)
                         .Append(" ")
-                        .Append(Identifier(PropertyName(property.NativeName)))
+                        .Append(name)
                         .AppendLine(" { get; init; }");
                 }
+
+                if (typed)
+                {
+                    source.Append("        static string global::Plasma.INativeMessage.NativeTypeName => \"")
+                        .Append(Escape(message.TypeName)).AppendLine("\";");
+                    source.AppendLine("        void global::Plasma.INativeMessage.WriteNative(ref global::Plasma.MessageWriter writer)");
+                    source.AppendLine("        {");
+                    foreach (string write in writes!)
+                        source.Append("            ").AppendLine(write);
+                    source.AppendLine("        }");
+                }
+
                 source.AppendLine("    }");
             }
         }
@@ -245,7 +280,7 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                 typeIds.Add(function.DeclaringTypeId);
             }
             foreach (BindingProperty property in _manifest.Properties.Where(static property =>
-                         property.Category == 1))
+                         property.Category is 1 or 3 or 4))
             {
                 typeIds.Add(property.DeclaringTypeId);
             }
@@ -298,6 +333,12 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
 
                 if (!wellKnown)
                 {
+                    // The record's own ToString would read every property, each one an engine call.
+                    source.AppendLine("        private bool PrintMembers(global::System.Text.StringBuilder builder)");
+                    source.AppendLine("        {");
+                    source.AppendLine("            builder.Append(\"Native = \").Append(Native.ToString());");
+                    source.AppendLine("            return true;");
+                    source.AppendLine("        }");
                     RenderLivenessMembers(source, type);
                     RenderTypedEntryAccessors(source, type);
                 }
@@ -305,6 +346,18 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                 foreach (BindingProperty property in GetInheritedProperties(type))
                 {
                     RenderProperty(source, property, wellKnown ? typeName : null);
+                }
+
+                var takenNames = new HashSet<string>(
+                    GetInheritedProperties(type).SelectMany(property => wellKnown
+                            ? new[] { "Get" + PropertyName(property.NativeName), "Set" + PropertyName(property.NativeName) }
+                            : new[] { PropertyName(property.NativeName) })
+                        .Concat(GetInheritedFunctions(type).Select(static function => function.PublicName))
+                        .Concat(new[] { "IsValid", "IsAlive", "Native", "NativeTypeName", "FromNative" }),
+                    StringComparer.Ordinal);
+                foreach (BindingProperty property in GetInheritedListProperties(type))
+                {
+                    RenderListProperty(source, property, wellKnown ? typeName : null, takenNames);
                 }
                 foreach (BindingFunction function in GetInheritedFunctions(type))
                 {
@@ -323,23 +376,9 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                         function.DeclaringTypeId == type.Id &&
                         function.PublicName == "CreateComponentByTypeName"))
                 {
+                    // TryGetComponent<T> lives on GameObject itself (ScriptCore), where it also finds derived types.
                     source.AppendLine(
                         """
-                                public static bool TryGetComponent<T>(this global::Plasma.GameObject self, out T component)
-                                    where T : struct, global::Plasma.INativeComponent<T>
-                                {
-                                    global::Plasma.Component nativeComponent =
-                                        self.FindComponentByTypeName(T.NativeTypeName);
-                                    if (!nativeComponent.IsValid)
-                                    {
-                                        component = default;
-                                        return false;
-                                    }
-
-                                    component = T.FromNative(nativeComponent.Native);
-                                    return true;
-                                }
-
                                 public static T CreateComponent<T>(this global::Plasma.GameObject self)
                                     where T : struct, global::Plasma.INativeComponent<T>
                                 {
@@ -601,6 +640,9 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                 case "global::Plasma.Quat":
                 case "global::Plasma.Color":
                 case "global::Plasma.Transform":
+                case "global::Plasma.Mat3":
+                case "global::Plasma.Mat4":
+                case "global::Plasma.Uuid":
                     return new ValueCodec("Bytes", type, type.Substring("global::Plasma.".Length));
                 case "global::Plasma.World":
                     return new ValueCodec("Object", type, "World");
@@ -926,6 +968,12 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                     return "global::Plasma.Color";
                 case "plTransform":
                     return "global::Plasma.Transform";
+                case "plMat3":
+                    return "global::Plasma.Mat3";
+                case "plMat4":
+                    return "global::Plasma.Mat4";
+                case "plUuid":
+                    return "global::Plasma.Uuid";
                 case "plWorld":
                     return "global::Plasma.World";
                 case "plGameObject":
@@ -989,6 +1037,144 @@ public sealed class BindingManifestGenerator : IIncrementalGenerator
                         yield return property;
                     }
                 }
+            }
+        }
+
+        /// <summary>Array, set and map properties of the type and its bases. GameObject's children and components
+        /// are left out: ScriptCore has hand-written, allocation-free versions.</summary>
+        private IEnumerable<BindingProperty> GetInheritedListProperties(BindingType type)
+        {
+            var propertyNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (BindingType current in GetTypeHierarchy(type))
+            {
+                foreach (BindingProperty property in _manifest.Properties
+                             .Where(property =>
+                                 property.DeclaringTypeId == current.Id &&
+                                 property.Category is 3 or 4 or 5)
+                             .OrderBy(static property => property.NativeName, StringComparer.Ordinal))
+                {
+                    if (current.NativeName == "plGameObject" && property.NativeName is "Children" or "Components")
+                        continue;
+
+                    if (propertyNames.Add(PropertyName(property.NativeName)))
+                        yield return property;
+                }
+            }
+        }
+
+        /// <summary>A read-only getter returning a new array: lists are copied out of the engine on every read.</summary>
+        private void RenderListProperty(StringBuilder source, BindingProperty property, string? extensionReceiverType, ISet<string> takenNames)
+        {
+            string binding = $"{property.DeclaringTypeName}.{property.NativeName}";
+            if (property.Category == 5)
+            {
+                ReportUnsupported(binding, "map properties are not generated yet");
+                return;
+            }
+
+            string? elementType = MapType(property.ValueTypeName, property.Flags);
+            string? conversion = elementType is null ? null : ListElementConversion(Classify(elementType, property.ValueTypeName), elementType);
+            if (elementType is null || conversion is null)
+            {
+                ReportUnsupported(binding, $"list element type '{property.ValueTypeName}' is unsupported");
+                return;
+            }
+
+            string propertyName = PropertyName(property.NativeName);
+            string memberName = extensionReceiverType is null ? propertyName : "Get" + propertyName;
+            if (!takenNames.Add(memberName))
+            {
+                ReportUnsupported(binding, $"the name '{memberName}' is already used by another member");
+                return;
+            }
+
+            string bindingName = $"{TypeName(property.DeclaringTypeName)}.{propertyName}";
+            string target = extensionReceiverType is null ? "Native" : "self.Native";
+            RenderDoc(source, "        ", _docs.Member(property.DeclaringTypeName, property.NativeName));
+
+            string indent;
+            if (extensionReceiverType is not null)
+            {
+                source.Append("        public static ").Append(elementType).Append("[] ").Append(Identifier(memberName))
+                    .Append("(this global::Plasma.").Append(Identifier(extensionReceiverType)).AppendLine(" self)");
+                indent = "        ";
+            }
+            else
+            {
+                source.Append("        public ").Append(elementType).Append("[] ").Append(Identifier(memberName)).AppendLine();
+                source.AppendLine("        {");
+                source.AppendLine("            get");
+                indent = "            ";
+            }
+
+            source.Append(indent).AppendLine("{");
+            source.Append(indent).AppendLine("    global::Plasma.Variant[] __plItems;");
+            source.Append(indent).AppendLine("    {");
+            source.Append(indent).AppendLine("        global::System.Span<global::Plasma.NativeValue> __plArgs = default;");
+            source.Append(indent).Append("        using global::Plasma.EngineCall __plCall = new(0x").Append(property.Id).Append("UL, \"")
+                .Append(Escape(bindingName + " getter")).Append("\", ").Append(target).AppendLine(", __plArgs);");
+            source.Append(indent).AppendLine("        __plCall.Invoke();");
+            source.Append(indent).AppendLine("        __plItems = __plCall.ResultAnyArray();");
+            source.Append(indent).AppendLine("    }");
+            source.Append(indent).Append("    var __plResult = new ").Append(ArrayAllocation(elementType)).AppendLine(";");
+            source.Append(indent).AppendLine("    for (int __plIndex = 0; __plIndex < __plItems.Length; ++__plIndex)");
+            source.Append(indent).Append("        __plResult[__plIndex] = ").Append(conversion).AppendLine(";");
+            source.Append(indent).AppendLine("    return __plResult;");
+            source.Append(indent).AppendLine("}");
+
+            if (extensionReceiverType is null)
+                source.AppendLine("        }");
+        }
+
+        /// <summary>The MessageWriter call for one message property, or null when the typed path cannot carry it.</summary>
+        private static string? MessageWrite(ValueCodec codec, string id, string expression)
+        {
+            string key = "0x" + id + "UL";
+            return codec.Kind switch
+            {
+                "Bool" => $"writer.Bool({key}, {expression});",
+                "Signed" => $"writer.Int64({key}, {expression});",
+                "Unsigned" => $"writer.UInt64({key}, {expression});",
+                "Floating" => $"writer.Double({key}, {expression});",
+                "String" => $"writer.String({key}, {expression});",
+                "Enum" => $"writer.Int64({key}, unchecked((long){expression}));",
+                "Bytes" => $"writer.Bytes({key}, {expression}, global::Plasma.NativeByteSpanType.{codec.Detail});",
+                "Object" => $"writer.Object({key}, {expression}.Native);",
+                _ => null,
+            };
+        }
+
+        /// <summary>"new T[__plItems.Length]", with the rank in the right place for array element types.</summary>
+        private static string ArrayAllocation(string elementType)
+        {
+            int bracket = elementType.IndexOf('[');
+            return bracket < 0
+                ? elementType + "[__plItems.Length]"
+                : elementType.Substring(0, bracket) + "[__plItems.Length]" + elementType.Substring(bracket);
+        }
+
+        /// <summary>How one list element (a Variant in __plItems[__plIndex]) becomes the element type, or null when it cannot.</summary>
+        private static string? ListElementConversion(ValueCodec codec, string elementType)
+        {
+            const string item = "__plItems[__plIndex]";
+            switch (codec.Kind)
+            {
+                case "Bool":
+                case "Signed":
+                case "Unsigned":
+                case "Floating":
+                case "String":
+                case "Enum":
+                    return $"{item}.As<{elementType}>()";
+                case "Any":
+                    return item;
+                case "Bytes":
+                    // Variant has no kind for matrices and ids.
+                    return codec.Detail is "Mat3" or "Mat4" or "Uuid" or "Vec2U32" ? null : $"{item}.As<{elementType}>()";
+                case "Object":
+                    return $"new {elementType}({item}.AsObject())";
+                default:
+                    return null;
             }
         }
 

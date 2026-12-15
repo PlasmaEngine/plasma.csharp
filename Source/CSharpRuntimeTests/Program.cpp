@@ -3,6 +3,7 @@
 #include <CSharpPlugin/Runtime/CSharpInstance.h>
 #include <CSharpPlugin/Runtime/CSharpBindingRuntime.h>
 #include <CSharpPlugin/Runtime/CSharpObjectRegistry.h>
+#include <CSharpPlugin/Runtime/CSharpSceneApi.h>
 #include <Core/Scripting/ScriptWorldModule.h>
 #include <Core/Scripting/ScriptComponent.h>
 #include <Core/Scripting/ScriptReloadReport.h>
@@ -66,6 +67,191 @@ namespace
     const plCSharpObjectHandle late = registry.RegisterObject(pLate, plGetStaticRTTI<plGameObject>(), plCSharpNativeObjectKind::GameObject);
     PL_SUCCEED_OR_RETURN(Require(plCSharpExecutionScope::TrackBorrowedHandle(late), "A full list made room by releasing deleted objects"));
     return Require(ref_borrowed.GetCount() == 1, "Only the live object's handle remains");
+  }
+
+  /// The "Plasma.Scene" table against a real world: hierarchy, components, object creation and lookup,
+  /// typed messages, random numbers, the clock and profiling scopes.
+  plResult TestSceneApi()
+  {
+    const plCSharpSceneApiV1* api = plCSharpSceneApi::GetApi();
+    PL_SUCCEED_OR_RETURN(Require(api != nullptr && api->m_uiSize == sizeof(plCSharpSceneApiV1), "Scene table"));
+
+    auto& bindings = plCSharpBindingRuntime::GetSingleton();
+    PL_SUCCEED_OR_RETURN(bindings.Startup());
+    PL_SCOPE_EXIT(bindings.Shutdown());
+
+    plWorldDesc worldDesc("CSharp scene API");
+    plWorld world(worldDesc);
+    PL_LOCK(world.GetWriteMarker());
+
+    plDynamicArray<plCSharpObjectHandle> borrowed;
+    plCSharpExecutionScope scope(&world, &borrowed);
+    auto& registry = plCSharpObjectRegistry::GetSingleton();
+
+    plGameObject* pParent = nullptr;
+    plGameObjectDesc parentDesc;
+    parentDesc.m_sName.Assign("SceneParent");
+    world.CreateObject(parentDesc, pParent);
+    const plCSharpObjectHandle hParent = registry.RegisterObject(pParent, plGetStaticRTTI<plGameObject>(), plCSharpNativeObjectKind::GameObject);
+    PL_SCOPE_EXIT(registry.UnregisterObject(hParent));
+
+    // Create through the table: name, tags and parent are applied.
+    const plStringView sChildName = "SceneChild";
+    const plStringView sTags = "CSharpSceneTag;Second";
+    plCSharpSceneObjectDesc desc;
+    desc.m_Name = Span(sChildName);
+    desc.m_Tags = Span(sTags);
+    desc.m_Parent = hParent;
+    desc.m_LocalPosition[0] = 2.0f;
+    plCSharpObjectHandle hChild;
+    PL_SUCCEED_OR_RETURN(Require(api->m_CreateObject(&desc, &hChild) == plCSharpStatus::Success, "Create a child object"));
+
+    plCSharpObjectHandle children[4];
+    plUInt32 uiTotal = 0;
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetChildren(hParent, children, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 1 &&
+                                   children[0].m_uiValue == hChild.m_uiValue,
+      "The created object is the parent's only child"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetChildren(hParent, nullptr, 0, &uiTotal) == plCSharpStatus::Success && uiTotal == 1,
+      "Counting children without a buffer"));
+
+    plCSharpObjectHandle hRoot;
+    plUInt32 uiIsDescendant = 0;
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetRoot(hChild, &hRoot) == plCSharpStatus::Success && hRoot.m_uiValue == hParent.m_uiValue, "Root of the child"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_IsDescendantOf(hChild, hParent, &uiIsDescendant) == plCSharpStatus::Success && uiIsDescendant == 1,
+      "The child descends from the parent"));
+
+    plCSharpObjectHandle found[4];
+    PL_SUCCEED_OR_RETURN(Require(api->m_FindObjectsByName(Span(sChildName), found, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 1 &&
+                                   found[0].m_uiValue == hChild.m_uiValue,
+      "Find the child by name"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_FindObjectsWithTag(Span("CSharpSceneTag"), found, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 1,
+      "Find the child by tag"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_FindObjectsWithTag(Span("NoSuchSceneTag"), found, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 0,
+      "An unknown tag finds nothing"));
+
+    // Components: found on the child by type and from the parent through its children; the active flag round-trips.
+    plScriptComponent* pComponent = nullptr;
+    plGameObject* pChild = nullptr;
+    void* pResolved = nullptr;
+    const plRTTI* pResolvedType = nullptr;
+    PL_SUCCEED_OR_RETURN(Require(plCSharpBindingRuntime::ResolveInScope(hChild, pResolved, pResolvedType) == plCSharpStatus::Success, "Resolve the child"));
+    pChild = static_cast<plGameObject*>(pResolved);
+    plScriptComponent::CreateComponent(pChild, pComponent);
+
+    plUInt64 uiScriptType = 0;
+    PL_SUCCEED_OR_RETURN(Require(api->m_ResolveType(Span("plScriptComponent"), &uiScriptType) == plCSharpStatus::Success && uiScriptType != 0,
+      "Resolve a component type"));
+    plCSharpObjectHandle components[4];
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetComponents(hChild, uiScriptType, 0, 0, components, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 1,
+      "Component on the object itself"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetComponents(hParent, uiScriptType, 0, 0, components, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 0,
+      "No component on the parent itself"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetComponents(hParent, uiScriptType, 1, 0, components, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 1,
+      "Component in the parent's children"));
+
+    plUInt32 uiActive = 0;
+    PL_SUCCEED_OR_RETURN(Require(api->m_SetComponentActiveFlag(components[0], 0) == plCSharpStatus::Success &&
+                                   api->m_GetComponentActiveFlag(components[0], &uiActive) == plCSharpStatus::Success && uiActive == 0,
+      "Disable a component"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetComponents(hChild, uiScriptType, 0, 0, components, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 0,
+      "Inactive components are skipped unless asked for"));
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetComponents(hChild, uiScriptType, 0, 2, components, 4, &uiTotal) == plCSharpStatus::Success && uiTotal == 1,
+      "Inactive components are found when asked for"));
+
+    // A typed message with one property, sent now.
+    {
+      plScriptBindingSnapshot snapshot;
+      PL_SUCCEED_OR_RETURN(plScriptBindingRegistry::CreateSnapshot(snapshot));
+      plUInt64 uiColorProperty = 0;
+      for (const plScriptBindingPropertyDesc& property : snapshot.m_Properties)
+      {
+        if (property.m_sDeclaringTypeName == "plMsgSetColor" && property.m_sNativeName == "Color")
+          uiColorProperty = property.m_uiStableId;
+      }
+
+      if (uiColorProperty != 0)
+      {
+        const plColor color(1, 0, 0, 1);
+        plCSharpValue value;
+        value.m_Kind = plCSharpValueKind::ByteSpan;
+        value.m_Flags = plCSharpEncodeByteSpanType(plCSharpValueFlags::None, plCSharpByteSpanType::Color);
+        value.m_uiPayload0 = reinterpret_cast<plUInt64>(&color);
+        value.m_uiPayload1 = sizeof(color);
+        PL_SUCCEED_OR_RETURN(Require(api->m_SendTypedMessage(hChild, {}, Span("plMsgSetColor"), &uiColorProperty, &value, 1, 1, -1.0, 0) ==
+                                       plCSharpStatus::Success,
+          "Send a typed message with a property"));
+      }
+      else
+      {
+        plLog::Warning("plMsgSetColor.Color is not in the binding snapshot; typed message check skipped.");
+      }
+
+      PL_SUCCEED_OR_RETURN(Require(api->m_SendTypedMessage(hChild, {}, Span("plNoSuchMessage"), nullptr, nullptr, 0, 0, -1.0, 0) !=
+                                     plCSharpStatus::Success,
+        "An unknown message type is refused"));
+    }
+
+    // Random numbers stay in range and repeat after reseeding.
+    {
+      plInt32 first[8];
+      PL_SUCCEED_OR_RETURN(Require(api->m_RandomSeed(1234) == plCSharpStatus::Success, "Seed"));
+      for (plInt32& value : first)
+      {
+        PL_SUCCEED_OR_RETURN(Require(api->m_RandomInt(1, 6, &value) == plCSharpStatus::Success && value >= 1 && value <= 6, "Random int in range"));
+      }
+      PL_SUCCEED_OR_RETURN(Require(api->m_RandomSeed(1234) == plCSharpStatus::Success, "Reseed"));
+      for (plInt32 expected : first)
+      {
+        plInt32 value = 0;
+        api->m_RandomInt(1, 6, &value);
+        PL_SUCCEED_OR_RETURN(Require(value == expected, "Same seed, same sequence"));
+      }
+
+      double fValue = 0.0;
+      PL_SUCCEED_OR_RETURN(Require(api->m_RandomDouble(2.0, 3.0, &fValue) == plCSharpStatus::Success && fValue >= 2.0 && fValue < 3.0,
+        "Random double in range"));
+    }
+
+    // The clock reports what was set.
+    {
+      double fSpeed = 0.0;
+      double fAccumulated = 0.0;
+      double fDelta = 0.0;
+      plUInt32 uiPaused = 0;
+      PL_SUCCEED_OR_RETURN(Require(api->m_SetClockSpeed(0.5) == plCSharpStatus::Success && api->m_SetClockPaused(1) == plCSharpStatus::Success,
+        "Set clock speed and pause"));
+      PL_SUCCEED_OR_RETURN(Require(api->m_GetClock(&fSpeed, &uiPaused, &fAccumulated, &fDelta) == plCSharpStatus::Success && fSpeed == 0.5 && uiPaused == 1,
+        "Read the clock back"));
+      api->m_SetClockPaused(0);
+      api->m_SetClockSpeed(1.0);
+    }
+
+    // Profile names intern to the same id; closing an outer scope closes the inner one too.
+    {
+      plUInt64 uiName = 0;
+      plUInt64 uiSameName = 0;
+      plUInt32 uiOuter = 0;
+      plUInt32 uiInner = 0;
+      PL_SUCCEED_OR_RETURN(Require(api->m_InternProfileName(Span("CSharpSceneTest"), &uiName) == plCSharpStatus::Success &&
+                                     api->m_InternProfileName(Span("CSharpSceneTest"), &uiSameName) == plCSharpStatus::Success && uiName == uiSameName && uiName != 0,
+        "Intern a profile name once"));
+      PL_SUCCEED_OR_RETURN(Require(api->m_BeginProfileScope(uiName, &uiOuter) == plCSharpStatus::Success &&
+                                     api->m_BeginProfileScope(uiName, &uiInner) == plCSharpStatus::Success && uiInner == uiOuter + 1,
+        "Nested profile scopes"));
+      PL_SUCCEED_OR_RETURN(Require(api->m_EndProfileScope(uiOuter) == plCSharpStatus::Success, "Close the outer scope"));
+      plUInt32 uiAgain = 0;
+      PL_SUCCEED_OR_RETURN(Require(api->m_BeginProfileScope(uiName, &uiAgain) == plCSharpStatus::Success && uiAgain == uiOuter,
+        "The inner scope was closed with the outer one"));
+      api->m_EndProfileScope(uiAgain);
+    }
+
+    // Deleting with no delay removes the object at the end of the frame.
+    PL_SUCCEED_OR_RETURN(Require(api->m_DeleteObject(hChild, 0, 0.0) == plCSharpStatus::Success, "Delete the child"));
+    world.Update();
+    PL_SUCCEED_OR_RETURN(Require(api->m_GetChildren(hParent, nullptr, 0, &uiTotal) == plCSharpStatus::Success && uiTotal == 0,
+      "The child is gone after the frame"));
+
+    return PL_SUCCESS;
   }
 
   /// Native cost of one engine call from C#, through the same entry point managed code uses.
@@ -444,6 +630,7 @@ public:
   {
     PL_SUCCEED_OR_RETURN(TestHandleRegistry());
     PL_SUCCEED_OR_RETURN(MeasureEngineCalls());
+    PL_SUCCEED_OR_RETURN(TestSceneApi());
 
     // The fixture-free checks above can run alone with -registryOnly.
     if (plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-registryOnly"))

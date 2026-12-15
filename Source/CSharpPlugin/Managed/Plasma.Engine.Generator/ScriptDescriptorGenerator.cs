@@ -123,6 +123,32 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    private static readonly DiagnosticDescriptor InvalidScriptFunction = new(
+        "PLCS040",
+        "Invalid [ScriptFunction] method",
+        "[ScriptFunction] '{0}.{1}' cannot be called by other scripts: {2}",
+        "Plasma.Scripting",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor DuplicateScriptFunction = new(
+        "PLCS041",
+        "Duplicate [ScriptFunction] name",
+        "[ScriptFunction] name '{1}' is used more than once in '{0}'; give one of them a different Name",
+        "Plasma.Scripting",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor ReservedScriptFunctionName = new(
+        "PLCS042",
+        "[ScriptFunction] name is reserved",
+        "[ScriptFunction] name '{1}' in '{0}' is a lifecycle method name; give it a different Name",
+        "Plasma.Scripting",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private const string ScriptFunctionAttributeName = "Plasma.ScriptFunctionAttribute";
+
     private static readonly (string Name, string Signature)[] LifecycleMethods =
     [
         ("Initialize", "void Initialize()"),
@@ -403,9 +429,13 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
                 componentNativeType = nativeComponent;
             }
 
+            // A typed asset reference (PrefabAsset, ...): an asset picker filtered by the type's [AssetReference].
+            string? compatibleAsset = valueType is null ? null : GetCompatibleAssetType(valueType);
+
             if (invalidReason is null &&
                 valueType is not null &&
                 componentNativeType is null &&
+                compatibleAsset is null &&
                 !IsSupportedExposedType(valueType))
             {
                 invalidReason =
@@ -435,11 +465,23 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
                 qualifiedType = "global::Plasma.@" + valueType.Name;
             }
 
+            string? assetReferenceType = null;
+            if (compatibleAsset is not null)
+            {
+                metadata = new SortedDictionary<string, string>(metadata.ToDictionary(static pair => pair.Key, static pair => pair.Value), StringComparer.Ordinal)
+                {
+                    ["Asset"] = compatibleAsset,
+                };
+                assetReferenceType = qualifiedType;
+                qualifiedType = "string";
+            }
+
             fields.Add(new FieldModel(
                 member.Name,
                 qualifiedType,
                 isField,
-                metadata));
+                metadata,
+                assetReferenceType));
         }
 
         var messages = new List<MessageModel>();
@@ -548,6 +590,55 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
                 messageParameter.RefKind == RefKind.In));
         }
 
+        var functions = new List<FunctionModel>();
+        var functionNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (IMethodSymbol method in GetScriptMembers(script)
+                     .OfType<IMethodSymbol>()
+                     .Where(static method => FindAttribute(method, ScriptFunctionAttributeName) is not null)
+                     .OrderBy(static method => method.Name, StringComparer.Ordinal))
+        {
+            Location methodLocation = method.Locations.FirstOrDefault() ?? location;
+            string? invalidReason = GetScriptFunctionProblem(script, method);
+            if (invalidReason is not null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    InvalidScriptFunction, methodLocation, script.Name, method.Name, invalidReason));
+                valid = false;
+                continue;
+            }
+
+            AttributeData attribute = FindAttribute(method, ScriptFunctionAttributeName)!;
+            string functionName = attribute.NamedArguments
+                .Where(static argument => argument.Key == "Name")
+                .Select(static argument => argument.Value.Value as string)
+                .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value)) ?? method.Name;
+
+            if (LifecycleMethods.Any(lifecycleMethod => lifecycleMethod.Name == functionName))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    ReservedScriptFunctionName, methodLocation, script.Name, functionName));
+                valid = false;
+                continue;
+            }
+
+            if (!functionNames.Add(functionName))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    DuplicateScriptFunction, methodLocation, script.Name, functionName));
+                valid = false;
+                continue;
+            }
+
+            functions.Add(new FunctionModel(
+                StableHash($"pl-csharp/function/v1:{managedName}|{functionName}") | (1UL << 63),
+                functionName,
+                method.Name,
+                method.ReturnsVoid ? "void" : method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                method.Parameters
+                    .Select(static parameter => (parameter.Name, parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))
+                    .ToArray()));
+        }
+
         return valid
             ? new ScriptModel(
                 managedName,
@@ -561,8 +652,59 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
                 location,
                 lifecycle,
                 fields,
-                messages)
+                messages,
+                functions)
             : null;
+    }
+
+    /// <summary>Why a [ScriptFunction] method cannot be called through the native function table, or null when it can.</summary>
+    private static string? GetScriptFunctionProblem(INamedTypeSymbol script, IMethodSymbol method)
+    {
+        // The generated bridge lives in the script class, so a base class's private method is out of its reach.
+        if (method.DeclaredAccessibility == Accessibility.Private &&
+            !SymbolEqualityComparer.Default.Equals(method.ContainingType, script))
+            return "a private method of a base class is not reachable from the script";
+        if (method.IsStatic)
+            return "it must be an instance method";
+        if (method.IsGenericMethod)
+            return "it must not be generic";
+        if (method.IsAsync || method.ReturnType.ToDisplayString().StartsWith("System.Threading.Tasks.", StringComparison.Ordinal))
+            return "it must be synchronous";
+        if (method.Parameters.Any(static parameter => parameter.RefKind != RefKind.None || parameter.IsParams))
+            return "parameters must be passed by value";
+        if (!method.ReturnsVoid && !IsSupportedFunctionType(method.ReturnType))
+            return $"return type '{method.ReturnType.ToDisplayString()}' is not supported";
+        IParameterSymbol? unsupported = method.Parameters.FirstOrDefault(static parameter => !IsSupportedFunctionType(parameter.Type));
+        return unsupported is null
+            ? null
+            : $"parameter '{unsupported.Name}' has unsupported type '{unsupported.Type.ToDisplayString()}'";
+    }
+
+    /// <summary>Types the native side can map to a reflected type: the managed host converts them both ways.</summary>
+    private static bool IsSupportedFunctionType(ITypeSymbol type)
+    {
+        if (type.SpecialType is
+            SpecialType.System_Boolean or
+            SpecialType.System_Int32 or
+            SpecialType.System_Int64 or
+            SpecialType.System_Single or
+            SpecialType.System_Double or
+            SpecialType.System_String)
+        {
+            return true;
+        }
+
+        return type.ToDisplayString() is
+            "Plasma.Time" or
+            "Plasma.Angle" or
+            "Plasma.Vec2" or
+            "Plasma.Vec3" or
+            "Plasma.Vec4" or
+            "Plasma.Quat" or
+            "Plasma.Color" or
+            "Plasma.Transform" or
+            "Plasma.GameObject" or
+            "Plasma.Component";
     }
 
     private static string GetRuntimeMetadataName(INamedTypeSymbol type)
@@ -722,6 +864,14 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
             "Plasma.Component";
     }
 
+    /// <summary>The editor asset filter of a typed asset reference struct, or null for any other type.</summary>
+    private static string? GetCompatibleAssetType(ITypeSymbol type) =>
+        type.TypeKind == TypeKind.Struct &&
+        FindAttribute(type, "Plasma.AssetReferenceAttribute") is { ConstructorArguments.Length: >= 1 } attribute &&
+        attribute.ConstructorArguments[0].Value is string compatible
+            ? compatible
+            : null;
+
     private static bool IsAccessibleFromDescriptorProvider(ISymbol symbol) =>
         symbol.DeclaredAccessibility is
             Accessibility.Public or
@@ -849,7 +999,8 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
 
                 if (attributeName == "Plasma.RangeAttribute" && !RangeApplies(memberType))
                     context.ReportDiagnostic(Diagnostic.Create(MetadataWrongType, memberLocation, script.Name, member.Name, shortName, "numbers, Time and Angle"));
-                else if (attributeName == "Plasma.AssetAttribute" && memberType.SpecialType != SpecialType.System_String)
+                else if (attributeName == "Plasma.AssetAttribute" && memberType.SpecialType != SpecialType.System_String &&
+                         GetCompatibleAssetType(memberType) is null)
                     context.ReportDiagnostic(Diagnostic.Create(MetadataWrongType, memberLocation, script.Name, member.Name, shortName, "string members"));
             }
         }
@@ -905,7 +1056,7 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
 
     private static void RenderMessageBridges(StringBuilder source, ScriptModel script)
     {
-        if (script.Messages.Count == 0)
+        if (script.Messages.Count == 0 && script.Functions.Count == 0)
         {
             return;
         }
@@ -933,6 +1084,34 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
                 .Append("(")
                 .Append(message.IsIn ? "in " : string.Empty)
                 .AppendLine("message);");
+            source.AppendLine("        }");
+        }
+
+        foreach (FunctionModel function in script.Functions)
+        {
+            source.Append("        internal object? __PlasmaInvokeFunction_")
+                .Append(function.Id.ToString("X16", CultureInfo.InvariantCulture))
+                .AppendLine("(global::System.ReadOnlySpan<object?> arguments)");
+            source.AppendLine("        {");
+            var call = new StringBuilder();
+            call.Append(EscapeIdentifier(function.MethodName)).Append('(');
+            for (int index = 0; index < function.Parameters.Count; ++index)
+            {
+                if (index > 0)
+                    call.Append(", ");
+                call.Append('(').Append(function.Parameters[index].QualifiedType).Append(")arguments[")
+                    .Append(index.ToString(CultureInfo.InvariantCulture)).Append("]!");
+            }
+            call.Append(')');
+            if (function.QualifiedReturnType == "void")
+            {
+                source.Append("            ").Append(call).AppendLine(";");
+                source.AppendLine("            return null;");
+            }
+            else
+            {
+                source.Append("            return ").Append(call).AppendLine(";");
+            }
             source.AppendLine("        }");
         }
         source.AppendLine("    }");
@@ -986,6 +1165,18 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
             RenderMessage(source, script, message);
         }
         source.AppendLine("                        }),");
+
+        if (script.Functions.Count > 0)
+        {
+            source.AppendLine("                    Functions = global::Plasma.ScriptTypeDescriptor.Freeze(");
+            source.AppendLine("                        new global::System.Collections.Generic.Dictionary<ulong, global::Plasma.ScriptFunctionDescriptor>");
+            source.AppendLine("                        {");
+            foreach (FunctionModel function in script.Functions)
+            {
+                RenderFunction(source, script, function);
+            }
+            source.AppendLine("                        }),");
+        }
         source.AppendLine("                },");
     }
 
@@ -1050,25 +1241,38 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
             .AppendLine("),");
         // One default instance per script type, shared by all of its fields: a script whose constructor or
         // field initializers have side effects runs them once, not once per exposed field.
+        // A typed asset reference is stored as the same path string an [Asset] string field holds.
+        string read = field.AssetReferenceType is null ? string.Empty : ".Path ?? string.Empty";
         source.Append("                                global::Plasma.ScriptDefaults<")
             .Append(script.QualifiedName)
             .Append(">.Get(static () => new ")
             .Append(script.QualifiedName)
             .Append("()).")
             .Append(identifier)
+            .Append(read)
             .AppendLine(",");
         source.Append("                                static baseInstance => ((")
             .Append(script.QualifiedName)
             .Append(")baseInstance).")
             .Append(identifier)
+            .Append(read)
             .AppendLine(",");
         source.Append("                                static (baseInstance, value) => ((")
             .Append(script.QualifiedName)
             .Append(")baseInstance).")
-            .Append(identifier)
-            .Append(" = (")
-            .Append(field.QualifiedType)
-            .AppendLine(")value!,");
+            .Append(identifier);
+        if (field.AssetReferenceType is null)
+        {
+            source.Append(" = (")
+                .Append(field.QualifiedType)
+                .AppendLine(")value!,");
+        }
+        else
+        {
+            source.Append(" = new ")
+                .Append(field.AssetReferenceType)
+                .AppendLine("((string?)value ?? string.Empty),");
+        }
         source.AppendLine("                                new global::System.Collections.Generic.Dictionary<string, string>");
         source.AppendLine("                                {");
         foreach (KeyValuePair<string, string> pair in field.Metadata)
@@ -1100,6 +1304,27 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
             .Append(")baseInstance).__PlasmaDispatchMessage_")
             .Append(id.ToString("X16", CultureInfo.InvariantCulture))
             .AppendLine("(values)),");
+    }
+
+    private static void RenderFunction(StringBuilder source, ScriptModel script, FunctionModel function)
+    {
+        string id = function.Id.ToString("X16", CultureInfo.InvariantCulture);
+        source.Append("                            [0x").Append(id).AppendLine("UL] = new global::Plasma.ScriptFunctionDescriptor(");
+        source.Append("                                0x").Append(id).Append("UL, \"").Append(Escape(function.Name))
+            .Append("\", typeof(").Append(function.QualifiedReturnType).AppendLine("),");
+        source.Append("                                new global::Plasma.ScriptFunctionParameter[] {");
+        for (int index = 0; index < function.Parameters.Count; ++index)
+        {
+            source.Append(index == 0 ? " " : ", ")
+                .Append("new(\"").Append(Escape(function.Parameters[index].Name)).Append("\", typeof(")
+                .Append(function.Parameters[index].QualifiedType).Append("))");
+        }
+        source.AppendLine(" },");
+        source.Append("                                static (baseInstance, arguments) => ((")
+            .Append(script.QualifiedName)
+            .Append(")baseInstance).__PlasmaInvokeFunction_")
+            .Append(id)
+            .AppendLine("(arguments)),");
     }
 
     private static ulong StableHash(string value)
@@ -1288,8 +1513,10 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
             Location location,
             IReadOnlyList<LifecycleModel> lifecycle,
             IReadOnlyList<FieldModel> fields,
-            IReadOnlyList<MessageModel> messages)
+            IReadOnlyList<MessageModel> messages,
+            IReadOnlyList<FunctionModel> functions)
         {
+            Functions = functions;
             ManagedName = managedName;
             QualifiedName = qualifiedName;
             Namespace = @namespace;
@@ -1312,6 +1539,31 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
         public IReadOnlyList<LifecycleModel> Lifecycle { get; }
         public IReadOnlyList<FieldModel> Fields { get; }
         public IReadOnlyList<MessageModel> Messages { get; }
+        public IReadOnlyList<FunctionModel> Functions { get; }
+    }
+
+    private sealed class FunctionModel
+    {
+        public FunctionModel(
+            ulong id,
+            string name,
+            string methodName,
+            string qualifiedReturnType,
+            IReadOnlyList<(string Name, string QualifiedType)> parameters)
+        {
+            Id = id;
+            Name = name;
+            MethodName = methodName;
+            QualifiedReturnType = qualifiedReturnType;
+            Parameters = parameters;
+        }
+
+        public ulong Id { get; }
+        public string Name { get; }
+        public string MethodName { get; }
+        /// <summary>"void" when the method returns nothing.</summary>
+        public string QualifiedReturnType { get; }
+        public IReadOnlyList<(string Name, string QualifiedType)> Parameters { get; }
     }
 
     private sealed class LifecycleModel
@@ -1336,16 +1588,20 @@ public sealed class ScriptDescriptorGenerator : IIncrementalGenerator
             string name,
             string qualifiedType,
             bool isField,
-            IReadOnlyDictionary<string, string> metadata)
+            IReadOnlyDictionary<string, string> metadata,
+            string? assetReferenceType = null)
         {
             Name = name;
             QualifiedType = qualifiedType;
             IsField = isField;
             Metadata = metadata;
+            AssetReferenceType = assetReferenceType;
         }
 
         public string Name { get; }
         public string QualifiedType { get; }
+        /// <summary>A typed asset struct (PrefabAsset, ...). The field then crosses to the editor as its path string.</summary>
+        public string? AssetReferenceType { get; }
         public bool IsField { get; }
         public IReadOnlyDictionary<string, string> Metadata { get; }
     }

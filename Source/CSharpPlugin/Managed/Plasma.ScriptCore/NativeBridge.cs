@@ -67,6 +67,10 @@ public enum NativeByteSpanType : uint
     Quat,
     Color,
     Transform,
+    // Appended in 1.7.0.
+    Mat3,
+    Mat4,
+    Uuid,
 }
 
 /// <summary>Fixed-layout value used by generated wrappers to call reflected native functions.</summary>
@@ -125,6 +129,8 @@ public static unsafe class NativeBridge
         s_worldApiResolved = false;
         DebugApi.Reset();
         ConsoleApi.Reset();
+        SceneApi.Reset();
+        Profile.Reset();
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -139,6 +145,8 @@ public static unsafe class NativeBridge
         s_worldApiResolved = false;
         DebugApi.Reset();
         ConsoleApi.Reset();
+        SceneApi.Reset();
+        Profile.Reset();
     }
 
     /// <summary>
@@ -355,6 +363,8 @@ public static unsafe class NativeBridge
             return worldApi.SendMessage != null;
         }
     }
+
+    internal static bool IsConfigured => s_configured;
 
     private static void EnsureConfigured()
     {

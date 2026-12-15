@@ -215,6 +215,60 @@ namespace
         }
       }
 
+      // [ScriptFunction] methods follow the lifecycle slots. A function whose types this build cannot
+      // pass is skipped; the rest of the script still loads.
+      if (const plVariant* pFunctions = type.GetValue("functions");
+        pFunctions != nullptr && pFunctions->IsA<plVariantArray>())
+      {
+        for (const plVariant& functionValue : pFunctions->Get<plVariantArray>())
+        {
+          if (!functionValue.IsA<plVariantDictionary>())
+            continue;
+
+          const auto& function = functionValue.Get<plVariantDictionary>();
+          plUInt64 uiFunctionId = 0;
+          plString sName;
+          plString sReturnType;
+          if (!ReadHexId(function, "id", uiFunctionId) ||
+              !ReadString(function, "name", sName) ||
+              !ReadString(function, "returnType", sReturnType) ||
+              uiFunctionId < plComponent_ScriptBaseClassFunctions::Count)
+          {
+            return PL_FAILURE;
+          }
+
+          if (sReturnType == "System.Void")
+            sReturnType.Clear();
+
+          bool bSupported = sReturnType.IsEmpty() || plCSharpFunctionProperty::GetReflectedType(sReturnType) != nullptr;
+          plHybridArray<plString, 8> parameterTypes;
+          if (const plVariant* pParameters = function.GetValue("parameters");
+            pParameters != nullptr && pParameters->IsA<plVariantArray>())
+          {
+            for (const plVariant& parameterValue : pParameters->Get<plVariantArray>())
+            {
+              plString sManagedType;
+              if (!parameterValue.IsA<plVariantDictionary>() ||
+                  !ReadString(parameterValue.Get<plVariantDictionary>(), "managedType", sManagedType))
+              {
+                return PL_FAILURE;
+              }
+
+              bSupported = bSupported && plCSharpFunctionProperty::GetReflectedType(sManagedType) != nullptr;
+              parameterTypes.PushBack(sManagedType);
+            }
+          }
+
+          if (!bSupported)
+          {
+            plLog::Warning("C# script function '{}' is skipped: one of its types cannot be passed from native code.", sName);
+            continue;
+          }
+
+          out_functions.PushBack(PL_SCRIPT_NEW(plCSharpFunctionProperty, sName, uiFunctionId, sReturnType, parameterTypes));
+        }
+      }
+
       if (const plVariant* pMessages = type.GetValue("messages");
         pMessages != nullptr && pMessages->IsA<plVariantArray>())
       {

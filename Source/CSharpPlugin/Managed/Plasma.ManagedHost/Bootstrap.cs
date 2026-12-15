@@ -444,6 +444,10 @@ public static unsafe partial class Bootstrap
         uint argumentCount,
         CSharpValue* result)
     {
+        // Lifecycle methods use their enum value as id; [ScriptFunction] ids always have the top bit set.
+        if ((methodId & ScriptFunctionIdBit) != 0)
+            return InvokeScriptFunction(instanceId, methodId, arguments, argumentCount, result);
+
         using var call = new RuntimeCall();
         Instance? diagnosticInstance = null;
         bool invokingUpdate = false;
@@ -547,6 +551,79 @@ public static unsafe partial class Bootstrap
                 CSharpStatus.ManagedException,
                 FormatScriptException(
                     $"C# script '{diagnosticInstance?.Type.ManagedName ?? "<unknown>"}': {LifecycleName()}",
+                    instanceId,
+                    diagnosticInstance,
+                    exception));
+        }
+    }
+
+    private const ulong ScriptFunctionIdBit = 1UL << 63;
+
+    private static CSharpStatus InvokeScriptFunction(
+        ulong instanceId,
+        ulong functionId,
+        CSharpValue* arguments,
+        uint argumentCount,
+        CSharpValue* result)
+    {
+        using var call = new RuntimeCall();
+        Instance? diagnosticInstance = null;
+        string functionName = HexId(functionId);
+        try
+        {
+            if (result is null || (argumentCount > 0 && arguments is null))
+                return Fail(CSharpStatus.InvalidArgument, "Invalid C# script function arguments.");
+
+            *result = default;
+            if (!TryGetInstance(instanceId, out Instance instance, out CSharpStatus status))
+                return status;
+            diagnosticInstance = instance;
+
+            if (!instance.Type.Functions.TryGetValue(functionId, out ScriptFunctionDescriptor? function))
+            {
+                return Fail(CSharpStatus.MemberNotFound,
+                    $"C# script '{instance.Type.ManagedName}' has no script function '{functionName}'. " +
+                    "Rebuild the C# scripts if it should be present.");
+            }
+            functionName = function.Name;
+
+            if (argumentCount != function.Parameters.Count)
+            {
+                return Fail(CSharpStatus.InvalidArgument,
+                    $"C# script function '{function.Name}' takes {function.Parameters.Count} argument(s), not {argumentCount}.");
+            }
+
+            using ScriptGenerationScope.Scope genScope = ScriptGenerationScope.Enter(instance.GenerationId);
+            using ScriptExecutionContext.Scope scope = ScriptExecutionContext.Enter(instance.Script.World);
+
+            object?[] converted = argumentCount == 0 ? [] : new object?[argumentCount];
+            for (int index = 0; index < converted.Length; ++index)
+                converted[index] = ConvertFromValue(arguments[index], function.Parameters[index].Type);
+
+            object? returned;
+            using (ScriptContextScope context = instance.Script.__EnterContext())
+                returned = function.Invoke(instance.Script, converted);
+
+            return function.ReturnType == typeof(void)
+                ? CSharpStatus.Success
+                : ConvertToValue(returned, result);
+        }
+        catch (InvalidValueException exception)
+        {
+            return Fail(
+                CSharpStatus.InvalidValue,
+                FormatScriptException(
+                    $"C# script '{diagnosticInstance?.Type.ManagedName ?? "<unknown>"}': {functionName}",
+                    instanceId,
+                    diagnosticInstance,
+                    exception));
+        }
+        catch (Exception exception)
+        {
+            return Fail(
+                CSharpStatus.ManagedException,
+                FormatScriptException(
+                    $"C# script '{diagnosticInstance?.Type.ManagedName ?? "<unknown>"}': {functionName}",
                     instanceId,
                     diagnosticInstance,
                     exception));
@@ -1356,6 +1433,19 @@ public static unsafe partial class Bootstrap
                     {
                         id = HexId(message.Id),
                         nativeTypeName = message.NativeTypeName,
+                    }),
+                functions = type.Functions.Values
+                    .OrderBy(function => function.Id)
+                    .Select(function => new
+                    {
+                        id = HexId(function.Id),
+                        name = function.Name,
+                        returnType = function.ReturnType.FullName,
+                        parameters = function.Parameters.Select(parameter => new
+                        {
+                            name = parameter.Name,
+                            managedType = parameter.Type.FullName,
+                        }),
                     }),
             }),
         };
