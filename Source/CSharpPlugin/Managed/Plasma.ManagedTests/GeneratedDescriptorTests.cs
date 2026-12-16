@@ -55,6 +55,22 @@ public sealed class GeneratedDescriptorTests
     }
 
     [Fact]
+    public void ScriptFunctionsAreCallableThroughTheDescriptor()
+    {
+        ScriptTypeDescriptor descriptor = Assert.Single(new PlasmaGeneratedScriptDescriptorProvider().GetDescriptors());
+        ScriptFunctionDescriptor boost = descriptor.Functions[StableId.ScriptFunction(descriptor.ManagedName, "Boost")];
+
+        Assert.Equal("Boost", boost.Name);
+        Assert.Equal(typeof(float), boost.ReturnType);
+        ScriptFunctionParameter parameter = Assert.Single(boost.Parameters);
+        Assert.Equal(("extraDegreesPerSecond", typeof(float)), (parameter.Name, parameter.Type));
+
+        var instance = Assert.IsType<RotatingBeacon>(descriptor.Create());
+        Assert.Equal(100.0f, boost.Invoke(instance, new object?[] { 10.0f }));
+        Assert.Equal(100.0f, instance.DegreesPerSecond);
+    }
+
+    [Fact]
     public void PrivateInMessageHandlerUsesGeneratedBridge()
     {
         ScriptTypeDescriptor descriptor =

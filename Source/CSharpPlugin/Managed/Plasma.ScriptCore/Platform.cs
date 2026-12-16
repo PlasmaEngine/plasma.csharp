@@ -53,6 +53,7 @@ public sealed class Platform : IDisposable, IOwnedService
     private static readonly HashSet<Platform> Clients = [];
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     private readonly ComponentScript? _owner;
+    private readonly ulong _generation;
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private readonly Dictionary<ulong, Pending> _pending = [];
     private bool _disposed;
@@ -67,7 +68,10 @@ public sealed class Platform : IDisposable, IOwnedService
         _owner = owner ?? ComponentScript.Current;
         _owner?.Own(this);
         if (_owner is null)
-            Clients.Add(this);
+        {
+            _generation = ScriptGenerationScope.Current;
+            lock (Clients) Clients.Add(this);
+        }
     }
 
     void IOwnedService.Pump() => Update();
@@ -203,14 +207,29 @@ public sealed class Platform : IDisposable, IOwnedService
         if (_disposed) return;
         _disposed = true;
         EventReceived = null;
-        Clients.Remove(this);
+        lock (Clients) Clients.Remove(this);
         _owner?.Release(this);
         var pending = _pending.Values.ToArray(); _pending.Clear();
         foreach (var p in pending) { p.Registration.Dispose(); p.Cancel(); }
     }
     internal static void ResetAll()
     {
-        foreach (var c in Clients.ToArray()) c.Dispose();
+        Platform[] snapshot;
+        lock (Clients) snapshot = [.. Clients];
+        foreach (var c in snapshot) c.Dispose();
+    }
+    internal static int ResetForGeneration(ulong generationId)
+    {
+        Platform[] snapshot;
+        lock (Clients)
+            snapshot = generationId == 0 ? [.. Clients] : [.. Clients.Where(c => c._generation == generationId)];
+        foreach (var c in snapshot) c.Dispose();
+        return snapshot.Length;
+    }
+    internal static int CountForGeneration(ulong generationId)
+    {
+        lock (Clients)
+            return generationId == 0 ? Clients.Count : Clients.Count(c => c._generation == generationId);
     }
 
     // ---------------------------------------------------------------- operations

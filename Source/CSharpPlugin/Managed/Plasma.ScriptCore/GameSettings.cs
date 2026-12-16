@@ -58,6 +58,7 @@ public sealed class GameSettings : IDisposable, IOwnedService
 {
     private static readonly HashSet<GameSettings> Clients = [];
     private readonly ComponentScript? _owner;
+    private readonly ulong _generation;
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private bool _disposed;
     private ulong _transaction;
@@ -71,7 +72,10 @@ public sealed class GameSettings : IDisposable, IOwnedService
         _owner = owner ?? ComponentScript.Current;
         _owner?.Own(this);
         if (_owner is null)
-            Clients.Add(this);
+        {
+            _generation = ScriptGenerationScope.Current;
+            lock (Clients) Clients.Add(this);
+        }
     }
 
     void IOwnedService.Pump() => Update();
@@ -101,11 +105,26 @@ public sealed class GameSettings : IDisposable, IOwnedService
     {
         if (_disposed) return;
         try { if (_transaction != 0) Revert(); }
-        finally { _disposed = true; StateChanged = null; Clients.Remove(this); _owner?.Release(this); }
+        finally { _disposed = true; StateChanged = null; lock (Clients) Clients.Remove(this); _owner?.Release(this); }
     }
     internal static void ResetAll()
     {
-        foreach (var c in Clients.ToArray()) c.Dispose();
+        GameSettings[] snapshot;
+        lock (Clients) snapshot = [.. Clients];
+        foreach (var c in snapshot) c.Dispose();
+    }
+    internal static int ResetForGeneration(ulong generationId)
+    {
+        GameSettings[] snapshot;
+        lock (Clients)
+            snapshot = generationId == 0 ? [.. Clients] : [.. Clients.Where(c => c._generation == generationId)];
+        foreach (var c in snapshot) c.Dispose();
+        return snapshot.Length;
+    }
+    internal static int CountForGeneration(ulong generationId)
+    {
+        lock (Clients)
+            return generationId == 0 ? Clients.Count : Clients.Count(c => c._generation == generationId);
     }
     private static GameSettingsDraft Draft(Dictionary<string, JsonElement> values)
     {

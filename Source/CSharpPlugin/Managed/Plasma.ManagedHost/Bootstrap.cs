@@ -191,6 +191,9 @@ public static unsafe partial class Bootstrap
             // The native side tears down its tables after this call, so the bridge must be reset regardless.
             lock (Sync)
             {
+                s_retirementTimer?.Dispose();
+                s_retirementTimer = null;
+                Retired.Clear();
                 s_initialized = false;
                 NativeBridge.Reset();
                 s_nativeApi = default;
@@ -270,12 +273,20 @@ public static unsafe partial class Bootstrap
                 string shadowAssemblyPath = immutable ? assemblyPath : ShadowCopyAssemblyDirectory(assemblyPath, shadowDirectory);
                 loadContext = new GenerationLoadContext(shadowAssemblyPath);
                 Assembly assembly = loadContext.LoadFromAssemblyPath(shadowAssemblyPath);
+                string assemblyName = assembly.GetName().Name ?? Path.GetFileNameWithoutExtension(shadowAssemblyPath);
                 IReadOnlyList<ScriptTypeDescriptor> descriptors = DiscoverDescriptors(assembly);
                 IReadOnlyList<ScriptCommandDescriptor> commands = DiscoverCommands(assembly);
-                Dictionary<ulong, ConsoleTool> tools = DiscoverTools(assembly, out var toolDescriptors);
+                Dictionary<ulong, ConsoleTool> tools;
+                List<(ulong Id, string Name, string Category, bool Pinned)> toolDescriptors;
+                LifecycleData lifecycle = DiscoverLifecycle(assembly);
+                using (ScriptGenerationScope.Scope genScope = ScriptGenerationScope.Enter(id))
+                {
+                    tools = DiscoverTools(assembly, out toolDescriptors);
+                }
+                InvokeCodeLoadedOrThrow(id, lifecycle);
                 byte[] manifest = BuildManifest(id, assembly, descriptors, commands, toolDescriptors);
                 var loadedGeneration =
-                    new Generation(id, loadContext, shadowDirectory, descriptors, commands, tools, manifest);
+                    new Generation(id, assemblyName, loadContext, shadowDirectory, descriptors, commands, tools, lifecycle, manifest);
                 loadedGeneration.Assembly = assembly;
                 loadedGeneration.BaseMvid = assembly.ManifestModule.ModuleVersionId;
                 loadedGeneration.CurrentMvid = loadedGeneration.BaseMvid;
@@ -289,9 +300,19 @@ public static unsafe partial class Bootstrap
                 *generation = id;
                 return CSharpStatus.Success;
             }
+            catch (CodeLoadedHookException hookException)
+            {
+                try { NativeBridge.ResetGenerationClients(id); } catch { }
+                loadContext?.Unload();
+                ClearRuntimeTypeCaches();
+                TryDeleteDirectory(shadowDirectory);
+                return Fail(CSharpStatus.ManagedException, hookException.FormattedError);
+            }
             catch
             {
+                try { NativeBridge.ResetGenerationClients(id); } catch { }
                 loadContext?.Unload();
+                ClearRuntimeTypeCaches();
                 TryDeleteDirectory(shadowDirectory);
                 throw;
             }
@@ -357,7 +378,11 @@ public static unsafe partial class Bootstrap
                 }
             }
 
-            ComponentScript script = type.Create();
+            ComponentScript script;
+            using (ScriptGenerationScope.Scope genScope = ScriptGenerationScope.Enter(desc->Generation))
+            {
+                script = type.Create();
+            }
             var ownerContext = new ScriptOwnerContext(
                 desc->Owner.ToNativeObject(),
                 desc->World.ToNativeObject(),
@@ -419,6 +444,10 @@ public static unsafe partial class Bootstrap
         uint argumentCount,
         CSharpValue* result)
     {
+        // Lifecycle methods use their enum value as id; [ScriptFunction] ids always have the top bit set.
+        if ((methodId & ScriptFunctionIdBit) != 0)
+            return InvokeScriptFunction(instanceId, methodId, arguments, argumentCount, result);
+
         using var call = new RuntimeCall();
         Instance? diagnosticInstance = null;
         bool invokingUpdate = false;
@@ -466,6 +495,8 @@ public static unsafe partial class Bootstrap
                 return Fail(CSharpStatus.InvalidArgument, "This C# lifecycle method takes no arguments.");
             }
 
+            using ScriptGenerationScope.Scope genScope =
+                ScriptGenerationScope.Enter(instance.GenerationId);
             using ScriptExecutionContext.Scope scope =
                 ScriptExecutionContext.Enter(instance.Script.World);
             if ((ScriptLifecycleMethod)methodId == ScriptLifecycleMethod.OnActivated)
@@ -520,6 +551,79 @@ public static unsafe partial class Bootstrap
                 CSharpStatus.ManagedException,
                 FormatScriptException(
                     $"C# script '{diagnosticInstance?.Type.ManagedName ?? "<unknown>"}': {LifecycleName()}",
+                    instanceId,
+                    diagnosticInstance,
+                    exception));
+        }
+    }
+
+    private const ulong ScriptFunctionIdBit = 1UL << 63;
+
+    private static CSharpStatus InvokeScriptFunction(
+        ulong instanceId,
+        ulong functionId,
+        CSharpValue* arguments,
+        uint argumentCount,
+        CSharpValue* result)
+    {
+        using var call = new RuntimeCall();
+        Instance? diagnosticInstance = null;
+        string functionName = HexId(functionId);
+        try
+        {
+            if (result is null || (argumentCount > 0 && arguments is null))
+                return Fail(CSharpStatus.InvalidArgument, "Invalid C# script function arguments.");
+
+            *result = default;
+            if (!TryGetInstance(instanceId, out Instance instance, out CSharpStatus status))
+                return status;
+            diagnosticInstance = instance;
+
+            if (!instance.Type.Functions.TryGetValue(functionId, out ScriptFunctionDescriptor? function))
+            {
+                return Fail(CSharpStatus.MemberNotFound,
+                    $"C# script '{instance.Type.ManagedName}' has no script function '{functionName}'. " +
+                    "Rebuild the C# scripts if it should be present.");
+            }
+            functionName = function.Name;
+
+            if (argumentCount != function.Parameters.Count)
+            {
+                return Fail(CSharpStatus.InvalidArgument,
+                    $"C# script function '{function.Name}' takes {function.Parameters.Count} argument(s), not {argumentCount}.");
+            }
+
+            using ScriptGenerationScope.Scope genScope = ScriptGenerationScope.Enter(instance.GenerationId);
+            using ScriptExecutionContext.Scope scope = ScriptExecutionContext.Enter(instance.Script.World);
+
+            object?[] converted = argumentCount == 0 ? [] : new object?[argumentCount];
+            for (int index = 0; index < converted.Length; ++index)
+                converted[index] = ConvertFromValue(arguments[index], function.Parameters[index].Type);
+
+            object? returned;
+            using (ScriptContextScope context = instance.Script.__EnterContext())
+                returned = function.Invoke(instance.Script, converted);
+
+            return function.ReturnType == typeof(void)
+                ? CSharpStatus.Success
+                : ConvertToValue(returned, result);
+        }
+        catch (InvalidValueException exception)
+        {
+            return Fail(
+                CSharpStatus.InvalidValue,
+                FormatScriptException(
+                    $"C# script '{diagnosticInstance?.Type.ManagedName ?? "<unknown>"}': {functionName}",
+                    instanceId,
+                    diagnosticInstance,
+                    exception));
+        }
+        catch (Exception exception)
+        {
+            return Fail(
+                CSharpStatus.ManagedException,
+                FormatScriptException(
+                    $"C# script '{diagnosticInstance?.Type.ManagedName ?? "<unknown>"}': {functionName}",
                     instanceId,
                     diagnosticInstance,
                     exception));
@@ -650,6 +754,8 @@ public static unsafe partial class Bootstrap
 
             object? managedPayload = ConvertFromValue(*payload, message.ValueType);
             object?[] values = [managedPayload];
+            using ScriptGenerationScope.Scope genScope =
+                ScriptGenerationScope.Enter(instance.GenerationId);
             using ScriptExecutionContext.Scope scope =
                 ScriptExecutionContext.Enter(instance.Script.World);
             using (ScriptContextScope context = instance.Script.__EnterContext())
@@ -762,28 +868,34 @@ public static unsafe partial class Bootstrap
         }
 
         *api = null;
-        if (Decode(name) == "Plasma.ImmutableGenerations" && minimumVersion <= 1)
+        string extension = Decode(name);
+        if (extension == "Plasma.ImmutableGenerations" && minimumVersion <= 1)
         {
-            *api = GetGenerationApi();
+            *api = GetGenerationApi(1);
             return CSharpStatus.Success;
         }
-        if (Decode(name) == "Plasma.Generation" && minimumVersion <= 1)
+        if (extension == "Plasma.Generation" && minimumVersion <= 2)
         {
-            *api = GetGenerationApi();
+            *api = GetGenerationApi(minimumVersion);
             return CSharpStatus.Success;
         }
-        if (Decode(name) == "Plasma.ReloadState" && minimumVersion <= 1)
+        if (extension == "Plasma.Lifecycle" && minimumVersion <= 1)
+        {
+            *api = GetLifecycleApi();
+            return CSharpStatus.Success;
+        }
+        if (extension == "Plasma.ReloadState" && minimumVersion <= 1)
         {
             *api = GetReloadStateApi();
             return CSharpStatus.Success;
         }
-        if (Decode(name) == "Plasma.HotReload" && minimumVersion <= 1)
+        if (extension == "Plasma.HotReload" && minimumVersion <= 1)
         {
             *api = GetHotReloadApi();
             return CSharpStatus.Success;
         }
 
-        if (Decode(name) == "Plasma.Console" && minimumVersion <= 1)
+        if (extension == "Plasma.Console" && minimumVersion <= 1)
         {
             *api = GetConsoleApi();
             return CSharpStatus.Success;
@@ -862,7 +974,10 @@ public static unsafe partial class Bootstrap
                 values[index] = value;
             }
 
-            command.Invoke(values);
+            using (ScriptGenerationScope.Scope genScope = ScriptGenerationScope.Enter(generationId))
+            {
+                command.Invoke(values);
+            }
             return CSharpStatus.Success;
         }
         catch (Exception exception)
@@ -895,7 +1010,10 @@ public static unsafe partial class Bootstrap
 
             // Draws inside the console's ImGui frame. An exception must come back as a status: the
             // native side is mid-frame and unwinding through it would take the console with it.
-            tool.OnDraw();
+            using (ScriptGenerationScope.Scope genScope = ScriptGenerationScope.Enter(generationId))
+            {
+                tool.OnDraw();
+            }
             return CSharpStatus.Success;
         }
         catch (Exception exception)
@@ -1056,11 +1174,14 @@ public static unsafe partial class Bootstrap
             Generations.Remove(generationId);
         }
 
-        WeakReference contextReference = new(generation.LoadContext, trackResurrection: false);
+        // trackResurrection: true so IsAlive stays true until AssemblyLoadContext's finalizer completes
+        // and native loader state + shadow-copy file locks are actually released.
+        WeakReference contextReference = new(generation.LoadContext, trackResurrection: true);
         string shadowDirectory = generation.ShadowDirectory;
-        generation.ReleaseAndUnload();
+        string assemblyName = generation.AssemblyName;
+        IReadOnlyList<string> unloadErrors = generation.ReleaseAndUnload();
         status = CSharpStatus.Success;
-        return new UnloadTicket(contextReference, shadowDirectory);
+        return new UnloadTicket(generationId, assemblyName, contextReference, shadowDirectory, unloadErrors);
     }
 
     private static string FormatScriptException(
@@ -1312,6 +1433,19 @@ public static unsafe partial class Bootstrap
                     {
                         id = HexId(message.Id),
                         nativeTypeName = message.NativeTypeName,
+                    }),
+                functions = type.Functions.Values
+                    .OrderBy(function => function.Id)
+                    .Select(function => new
+                    {
+                        id = HexId(function.Id),
+                        name = function.Name,
+                        returnType = function.ReturnType.FullName,
+                        parameters = function.Parameters.Select(parameter => new
+                        {
+                            name = parameter.Name,
+                            managedType = parameter.Type.FullName,
+                        }),
                     }),
             }),
         };
@@ -1788,23 +1922,28 @@ public static unsafe partial class Bootstrap
     {
         public Generation(
             ulong id,
+            string assemblyName,
             GenerationLoadContext loadContext,
             string shadowDirectory,
             IReadOnlyList<ScriptTypeDescriptor> descriptors,
             IReadOnlyList<ScriptCommandDescriptor> commands,
             Dictionary<ulong, ConsoleTool> tools,
+            LifecycleData lifecycle,
             byte[] manifest)
         {
             Id = id;
+            AssemblyName = assemblyName;
             LoadContext = loadContext;
             ShadowDirectory = shadowDirectory;
             Types = descriptors.ToDictionary(descriptor => descriptor.Id);
             Commands = commands.ToDictionary(command => command.Id);
             Tools = tools;
+            Lifecycle = lifecycle;
             Manifest = manifest;
         }
 
         public ulong Id { get; }
+        public string AssemblyName { get; }
         public Assembly? Assembly { get; set; }
         public Guid BaseMvid { get; set; }
         public Guid CurrentMvid { get; set; }
@@ -1812,16 +1951,24 @@ public static unsafe partial class Bootstrap
         public List<string> AppliedDeltaHashes { get; } = [];
         public string DependencyFingerprint { get; set; } = string.Empty;
         public bool UpdateFailed { get; set; }
+        public bool DeinitializingNotified { get; set; }
+        public bool InitializingNotified { get; set; }
         public GenerationLoadContext LoadContext { get; private set; }
         public string ShadowDirectory { get; }
         public Dictionary<ulong, ScriptTypeDescriptor> Types { get; private set; }
         public Dictionary<ulong, ScriptCommandDescriptor> Commands { get; private set; }
         public Dictionary<ulong, ConsoleTool> Tools { get; private set; }
+        public LifecycleData Lifecycle { get; private set; }
         public byte[] Manifest { get; private set; }
 
-        public void ReleaseAndUnload()
+        public IReadOnlyList<string> ReleaseAndUnload()
         {
             GenerationLoadContext context = LoadContext;
+            LifecycleData lifecycle = Lifecycle;
+
+            // Run [OnCodeUnloading] in reverse order and release generation-owned clients first
+            // while the load context is still valid. Failures are isolated and never block unload.
+            List<string> unloadErrors = InvokeCodeUnloadingIsolated(Id, lifecycle);
 
             foreach (ConsoleTool tool in Tools.Values)
             {
@@ -1841,9 +1988,12 @@ public static unsafe partial class Bootstrap
             Assembly = null;
             Commands = [];
             Tools = [];
+            Lifecycle = LifecycleData.Empty;
             Manifest = [];
             LoadContext = null!;
             context.Unload();
+            ClearRuntimeTypeCaches();
+            return unloadErrors;
         }
     }
 
@@ -1857,8 +2007,11 @@ public static unsafe partial class Bootstrap
     }
 
     private sealed record UnloadTicket(
+        ulong GenerationId,
+        string AssemblyName,
         WeakReference ContextReference,
-        string ShadowDirectory);
+        string ShadowDirectory,
+        IReadOnlyList<string> UnloadErrors);
 
     private sealed class InvalidValueException : Exception
     {

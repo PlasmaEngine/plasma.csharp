@@ -40,6 +40,7 @@ public sealed class SaveGame : IDisposable, IOwnedService
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private ulong _session;
     private readonly ComponentScript? _owner;
+    private readonly ulong _generation;
     private static readonly HashSet<SaveGame> Clients = [];
     private readonly Dictionary<ulong, Pending> _pending = [];
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
@@ -61,14 +62,34 @@ public sealed class SaveGame : IDisposable, IOwnedService
         _owner = owner ?? ComponentScript.Current;
         _owner?.Own(this);
         if (_owner is null)
-            Clients.Add(this);
+        {
+            _generation = ScriptGenerationScope.Current;
+            lock (Clients) Clients.Add(this);
+        }
     }
 
     void IOwnedService.Pump() => Update();
 
     internal static void ResetAll()
     {
-        foreach (var client in Clients.ToArray()) client.Dispose();
+        SaveGame[] snapshot;
+        lock (Clients) snapshot = [.. Clients];
+        foreach (var client in snapshot) client.Dispose();
+    }
+
+    internal static int ResetForGeneration(ulong generationId)
+    {
+        SaveGame[] snapshot;
+        lock (Clients)
+            snapshot = generationId == 0 ? [.. Clients] : [.. Clients.Where(c => c._generation == generationId)];
+        foreach (var client in snapshot) client.Dispose();
+        return snapshot.Length;
+    }
+
+    internal static int CountForGeneration(ulong generationId)
+    {
+        lock (Clients)
+            return generationId == 0 ? Clients.Count : Clients.Count(c => c._generation == generationId);
     }
 
     /// <summary>Opt in named public script fields under a stable, versioned native graph schema.</summary>
@@ -100,7 +121,21 @@ public sealed class SaveGame : IDisposable, IOwnedService
     public Task<SaveGameResult> DeleteSlotAsync(Guid profile, Guid slot, Guid expectedRevision, CancellationToken cancellation = default)
         => Request(new { command = "delete", profile, slot, expectedRevision }, cancellation);
     public Task<SaveGameResult> SaveProfileAsync<T>(Guid profile, string name, T data, Guid expectedRevision = default, CancellationToken cancellation = default)
-        => Request(new { command = "saveProfile", profile, name, profileJson = JsonSerializer.Serialize(data), expectedRevision }, cancellation);
+        => Request(
+            new
+            {
+                command = "saveProfile",
+                profile,
+                name,
+                profileJson = JsonSerializer.Serialize(
+                    data,
+                    new JsonSerializerOptions
+                    {
+                        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+                    }),
+                expectedRevision,
+            },
+            cancellation);
     public Task<SaveGameResult> LoadProfileAsync(Guid profile, CancellationToken cancellation = default)
         => Request(new { command = "load", profile }, cancellation);
 
@@ -148,7 +183,7 @@ public sealed class SaveGame : IDisposable, IOwnedService
         VerifyThread();
         NativeClose(_session);
         _session = 0;
-        Clients.Remove(this);
+        lock (Clients) Clients.Remove(this);
         _owner?.Release(this);
         var pending = _pending.Values.ToArray(); _pending.Clear();
         foreach (var job in pending) { job.Registration.Dispose(); job.Completion.TrySetCanceled(); }

@@ -20,7 +20,7 @@ private:
   virtual plResourceLoadDesc UnloadData(Unload WhatToUnload) override;
   virtual plResourceLoadDesc UpdateContent(plStreamReader* pStream) override;
   virtual void UpdateMemoryUsage(MemoryUsage& out_NewMemoryUsage) override;
-  virtual plUniquePtr<plScriptInstance> Instantiate(
+  virtual plAllocatorUniquePtr<plScriptInstance> Instantiate(
     plReflectedClass& inout_owner, plWorld* pWorld) const override;
 
   plSharedPtr<const plCSharpClassData> m_pClassData;

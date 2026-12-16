@@ -11,6 +11,8 @@ public static class ManagedMessageRegistry
     private static readonly ConcurrentDictionary<ulong, object> Messages = [];
     private static long s_nextToken;
 
+    public static int ActiveCount => Messages.Count;
+
     public static ulong Register(object message)
     {
         ArgumentNullException.ThrowIfNull(message);

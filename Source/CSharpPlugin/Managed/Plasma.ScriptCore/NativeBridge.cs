@@ -67,6 +67,10 @@ public enum NativeByteSpanType : uint
     Quat,
     Color,
     Transform,
+    // Appended in 1.7.0.
+    Mat3,
+    Mat4,
+    Uuid,
 }
 
 /// <summary>Fixed-layout value used by generated wrappers to call reflected native functions.</summary>
@@ -125,6 +129,8 @@ public static unsafe class NativeBridge
         s_worldApiResolved = false;
         DebugApi.Reset();
         ConsoleApi.Reset();
+        SceneApi.Reset();
+        Profile.Reset();
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -139,7 +145,30 @@ public static unsafe class NativeBridge
         s_worldApiResolved = false;
         DebugApi.Reset();
         ConsoleApi.Reset();
+        SceneApi.Reset();
+        Profile.Reset();
     }
+
+    /// <summary>
+    /// Disposes unowned SaveGame, GameSettings and Platform clients opened during a script
+    /// generation so their event delegates cannot pin a retiring collectible AssemblyLoadContext.
+    /// </summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static int ResetGenerationClients(ulong generationId)
+    {
+        int disposed = 0;
+        disposed += SaveGame.ResetForGeneration(generationId);
+        disposed += GameSettings.ResetForGeneration(generationId);
+        disposed += Platform.ResetForGeneration(generationId);
+        return disposed;
+    }
+
+    /// <summary>Counts unowned clients still registered for a generation (or all generations when 0).</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static int CountGenerationClients(ulong generationId) =>
+        SaveGame.CountForGeneration(generationId) +
+        GameSettings.CountForGeneration(generationId) +
+        Platform.CountForGeneration(generationId);
 
     public static NativeCallStatus ValidateObject(NativeObject value, NativeObjectKind expectedKind)
     {
@@ -334,6 +363,8 @@ public static unsafe class NativeBridge
             return worldApi.SendMessage != null;
         }
     }
+
+    internal static bool IsConfigured => s_configured;
 
     private static void EnsureConfigured()
     {

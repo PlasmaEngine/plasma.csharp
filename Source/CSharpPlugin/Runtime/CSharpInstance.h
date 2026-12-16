@@ -51,6 +51,11 @@ public:
   virtual plStringView GetScriptLanguage() const override { return "C#"; }
 
   plResult InvokeLifecycle(plUInt64 uiMethodId, plTime deltaTime = plTime::MakeZero());
+
+  /// Calls a [ScriptFunction]. Game object and component handles are passed as the objects they name;
+  /// an empty return type means the function returns nothing.
+  plResult InvokeFunction(plUInt64 uiFunctionId, plStringView sFunctionName, plArrayPtr<const plVariant> arguments,
+    plStringView sReturnManagedType, plVariant& out_returnValue);
   plResult DispatchMessage(plUInt64 uiMessageHandlerId, plStringView sPayloadJson);
   plResult DispatchManagedMessage(plUInt64 uiMessageId, plUInt64 uiPayloadToken);
 

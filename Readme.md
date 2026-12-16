@@ -38,7 +38,10 @@ already has it.
 ## Layout
 
 See [Workflow and reload](Documentation/WorkflowAndReload.md) for setup, supported edits, state
-preservation, inspector fields, async ownership, debugging, and current limitations.
+preservation, inspector fields, async ownership, debugging, and current limitations, and
+[Scripting API](Documentation/ScriptingApi.md) for what scripts can do with the scene: hierarchy,
+components, object creation, queries, physics, messages, assets, camera, random numbers, the clock,
+profiling, maths and `[ScriptFunction]`.
 
 ```
 Package.plPackage        the manifest - identity, compatibility, components

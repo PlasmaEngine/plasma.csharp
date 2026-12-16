@@ -154,6 +154,10 @@ public readonly struct Variant : IEquatable<Variant>, IConvertible
         if (typeof(T) == typeof(long)) { long v = AsInt64(); return Unsafe.As<long, T>(ref v); }
         if (typeof(T) == typeof(uint)) { uint v = (uint)this; return Unsafe.As<uint, T>(ref v); }
         if (typeof(T) == typeof(ulong)) { ulong v = AsUInt64(); return Unsafe.As<ulong, T>(ref v); }
+        if (typeof(T) == typeof(short)) { short v = checked((short)AsInt64()); return Unsafe.As<short, T>(ref v); }
+        if (typeof(T) == typeof(sbyte)) { sbyte v = checked((sbyte)AsInt64()); return Unsafe.As<sbyte, T>(ref v); }
+        if (typeof(T) == typeof(ushort)) { ushort v = checked((ushort)AsUInt64()); return Unsafe.As<ushort, T>(ref v); }
+        if (typeof(T) == typeof(byte)) { byte v = checked((byte)AsUInt64()); return Unsafe.As<byte, T>(ref v); }
         if (typeof(T) == typeof(float)) { float v = (float)AsDouble(); return Unsafe.As<float, T>(ref v); }
         if (typeof(T) == typeof(double)) { double v = AsDouble(); return Unsafe.As<double, T>(ref v); }
         if (typeof(T) == typeof(Time)) { Time v = (Time)this; return Unsafe.As<Time, T>(ref v); }

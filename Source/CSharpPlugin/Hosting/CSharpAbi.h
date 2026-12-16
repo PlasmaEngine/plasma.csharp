@@ -87,6 +87,10 @@ enum class plCSharpByteSpanType : plUInt8
   Quat,
   Color,
   Transform,
+  // Appended in 1.7.0. New tags only ever go last: the numbers are part of the value ABI.
+  Mat3,
+  Mat4,
+  Uuid,
 };
 
 constexpr plUInt32 plCSharpByteSpanTypeShift = 16;
@@ -121,6 +125,12 @@ inline plUInt32 plCSharpByteSpanTypeSize(plCSharpByteSpanType type)
       return 16;
     case plCSharpByteSpanType::Transform:
       return 40;
+    case plCSharpByteSpanType::Mat3:
+      return 36;
+    case plCSharpByteSpanType::Mat4:
+      return 64;
+    case plCSharpByteSpanType::Uuid:
+      return 16;
     default:
       return 0;
   }
@@ -393,6 +403,173 @@ struct plCSharpDebugApiV1
   plCSharpStatus(PL_CSHARP_CALL* m_GetResolution)(plCSharpDebugVec2* out_pResolution) = nullptr;
 };
 
+/// Describes an object for plCSharpSceneApiV1::m_CreateObject. Empty spans and an empty parent handle mean "not set".
+struct plCSharpSceneObjectDesc
+{
+  plCSharpUtf8Span m_Name;
+  plCSharpUtf8Span m_GlobalKey;
+  /// Tags separated by ';'.
+  plCSharpUtf8Span m_Tags;
+  plCSharpObjectHandle m_Parent;
+  float m_LocalPosition[3] = {0.0f, 0.0f, 0.0f};
+  float m_LocalRotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  float m_LocalScale[3] = {1.0f, 1.0f, 1.0f};
+  plUInt32 m_bDynamic = 0;
+  plUInt32 m_bActive = 1;
+};
+
+enum class plCSharpSceneShape : plUInt32
+{
+  Ray = 0,
+  Sphere = 1,
+  Box = 2,
+  Capsule = 3,
+};
+
+enum class plCSharpSceneQueryFlags : plUInt32
+{
+  None = 0,
+  AllHits = PL_BIT(0),
+  IgnoreInitialOverlap = PL_BIT(1),
+};
+
+/// A physics cast or overlap. Rays and sweeps use start, direction and distance; overlaps use start as the shape centre.
+struct plCSharpScenePhysicsQuery
+{
+  float m_Start[3] = {0.0f, 0.0f, 0.0f};
+  float m_Direction[3] = {1.0f, 0.0f, 0.0f};
+  float m_fDistance = 0.0f;
+  plCSharpSceneShape m_Shape = plCSharpSceneShape::Ray;
+  /// Sphere: radius in [0]. Box: half extents in [0..2]. Capsule: radius in [0], cylinder height in [1].
+  float m_ShapeParams[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  float m_Rotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  plUInt32 m_uiCollisionLayer = 0;
+  plUInt32 m_uiShapeTypes = 0xFFFFFFFFu;
+  plUInt32 m_uiIgnoreCount = 0;
+  plCSharpSceneQueryFlags m_Flags = plCSharpSceneQueryFlags::None;
+  /// Hits on these objects or their children are skipped.
+  plCSharpObjectHandle m_Ignore[4];
+};
+
+struct plCSharpSceneHit
+{
+  float m_Position[3] = {0.0f, 0.0f, 0.0f};
+  float m_Normal[3] = {0.0f, 0.0f, 0.0f};
+  float m_fDistance = 0.0f;
+  plUInt32 m_uiShapeId = 0xFFFFFFFFu;
+  /// The object of the hit body (actor). Empty when that object is not in the calling script's world.
+  plCSharpObjectHandle m_Object;
+  /// The object the hit shape is attached to, which can be a child of m_Object.
+  plCSharpObjectHandle m_ShapeObject;
+};
+
+struct plCSharpSceneCameraInfo
+{
+  float m_Position[3] = {0.0f, 0.0f, 0.0f};
+  float m_Forward[3] = {1.0f, 0.0f, 0.0f};
+  float m_Up[3] = {0.0f, 0.0f, 1.0f};
+  float m_Right[3] = {0.0f, 1.0f, 0.0f};
+  /// Vertical field of view in radians; 0 for orthographic cameras.
+  float m_fFovY = 0.0f;
+  float m_fNearPlane = 0.0f;
+  float m_fFarPlane = 0.0f;
+  /// x, y, width, height in pixels.
+  float m_Viewport[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  plUInt32 m_uiOrthographic = 0;
+};
+
+/// World, hierarchy, query, asset, camera and profiling entry points for managed code: "Plasma.Scene" behind the
+/// native QueryExtension. Every entry works in the world of the calling script's execution scope and fails with
+/// plCSharpStatus::NotInitialized outside a script call.
+///
+/// List results go into caller-provided arrays. *out_pTotal always receives the full count, which can be larger
+/// than the capacity: the caller grows its array and asks again.
+struct plCSharpSceneApiV1
+{
+  plUInt32 m_uiSize = sizeof(plCSharpSceneApiV1);
+  plUInt32 m_uiVersion = 1;
+
+  // ---- hierarchy
+  plCSharpStatus(PL_CSHARP_CALL* m_GetChildren)(plCSharpObjectHandle object, plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetRoot)(plCSharpObjectHandle object, plCSharpObjectHandle* out_pRoot) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_IsDescendantOf)(plCSharpObjectHandle object, plCSharpObjectHandle ancestor, plUInt32* out_pResult) = nullptr;
+
+  // ---- components
+  /// Resolves a reflected type name to the id the component entries take (its RTTI name hash).
+  plCSharpStatus(PL_CSHARP_CALL* m_ResolveType)(plCSharpUtf8Span typeName, plUInt64* out_pTypeId) = nullptr;
+  /// uiSearch: 0 = the object, 1 = the object and its children (depth first), 2 = the object and its parents.
+  /// uiFlags: bit 0 = exact type only, bit 1 = include inactive components. A type id of 0 matches every component.
+  plCSharpStatus(PL_CSHARP_CALL* m_GetComponents)(plCSharpObjectHandle object, plUInt64 uiTypeId, plUInt32 uiSearch, plUInt32 uiFlags,
+    plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetWorldComponents)(plUInt64 uiTypeId, plUInt32 uiFlags,
+    plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetComponentActiveFlag)(plCSharpObjectHandle component, plUInt32* out_pActive) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_SetComponentActiveFlag)(plCSharpObjectHandle component, plUInt32 uiActive) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_DeleteComponent)(plCSharpObjectHandle component) = nullptr;
+
+  // ---- objects
+  plCSharpStatus(PL_CSHARP_CALL* m_CreateObject)(const plCSharpSceneObjectDesc* pDesc, plCSharpObjectHandle* out_pObject) = nullptr;
+  /// A delay of 0 deletes at the end of the frame, so a script can delete its own object. Otherwise a delayed message deletes it.
+  plCSharpStatus(PL_CSHARP_CALL* m_DeleteObject)(plCSharpObjectHandle object, plUInt32 uiDeleteEmptyParents, double fDelaySeconds) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_FindObjectsByName)(plCSharpUtf8Span name, plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_FindObjectsWithTag)(plCSharpUtf8Span tag, plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+
+  // ---- spatial
+  plCSharpStatus(PL_CSHARP_CALL* m_ResolveSpatialCategory)(plCSharpUtf8Span name, plUInt32* out_pBitmask) = nullptr;
+  /// uiShape is plCSharpSceneShape::Sphere (radius in pExtents[0]) or ::Box (half extents).
+  plCSharpStatus(PL_CSHARP_CALL* m_QuerySpatial)(plCSharpSceneShape shape, const float* pCenter, const float* pExtents, plUInt32 uiCategoryBitmask,
+    plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+
+  // ---- physics
+  plCSharpStatus(PL_CSHARP_CALL* m_GetCollisionLayer)(plCSharpUtf8Span name, plUInt32* out_pLayer) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetGravity)(float* out_pGravity) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_PhysicsCast)(const plCSharpScenePhysicsQuery* pQuery, plCSharpSceneHit* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_PhysicsOverlap)(const plCSharpScenePhysicsQuery* pQuery, plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+
+  // ---- messages
+  /// Creates the reflected message type by name and fills it from (binding property id, value) pairs.
+  /// The target is a game object or a component. uiRouting: 0 = direct, 1 = recursive (objects only), 2 = event (send only).
+  /// A negative delay sends now; otherwise the message is posted with that delay to the queue uiQueue (plObjectMsgQueueType).
+  plCSharpStatus(PL_CSHARP_CALL* m_SendTypedMessage)(plCSharpObjectHandle target, plCSharpObjectHandle sender, plCSharpUtf8Span typeName,
+    const plUInt64* pPropertyIds, const plCSharpValue* pValues, plUInt32 uiValueCount, plUInt32 uiRouting, double fDelaySeconds, plUInt32 uiQueue) = nullptr;
+
+  // ---- assets
+  /// Starts loading an asset and keeps it referenced until the world ends or the package unloads. out_pState is a plResourceState.
+  plCSharpStatus(PL_CSHARP_CALL* m_PreloadAsset)(plCSharpUtf8Span resourceType, plCSharpUtf8Span asset, plUInt32* out_pState) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetAssetState)(plCSharpUtf8Span resourceType, plCSharpUtf8Span asset, plUInt32* out_pState) = nullptr;
+  /// Instantiates a prefab. With a parent, the transform is local to it; otherwise global. Returns the created root objects.
+  /// Never call it again to fetch roots that did not fit: that spawns the prefab a second time. Use m_TakeInstantiatedRoots.
+  plCSharpStatus(PL_CSHARP_CALL* m_InstantiatePrefab)(plCSharpUtf8Span prefab, const plCSharpDebugTransform* pTransform, plCSharpObjectHandle parent,
+    plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  /// All root objects of the last prefab this thread instantiated, still alive. Spawns nothing; returns them once.
+  plCSharpStatus(PL_CSHARP_CALL* m_TakeInstantiatedRoots)(plCSharpObjectHandle* pOut, plUInt32 uiCapacity, plUInt32* out_pTotal) = nullptr;
+  /// Sends plMsgSetMeshMaterial to an object (and its components) or one component.
+  plCSharpStatus(PL_CSHARP_CALL* m_SetMeshMaterial)(plCSharpObjectHandle target, plUInt32 uiSlot, plCSharpUtf8Span material) = nullptr;
+
+  // ---- camera
+  /// Unsupported when the world has no main view (headless, server, a world without a camera).
+  plCSharpStatus(PL_CSHARP_CALL* m_GetMainCamera)(plCSharpSceneCameraInfo* out_pInfo) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_ScreenToRay)(float fScreenX, float fScreenY, float* out_pStart, float* out_pDirection) = nullptr;
+  /// out_pScreen receives x, y in pixels and depth in [0] .. [2]; Unsupported when the point is behind the camera.
+  plCSharpStatus(PL_CSHARP_CALL* m_WorldToScreen)(const float* pPosition, float* out_pScreen) = nullptr;
+
+  // ---- random and clock
+  plCSharpStatus(PL_CSHARP_CALL* m_RandomDouble)(double fMin, double fMax, double* out_pValue) = nullptr;
+  /// Inclusive range.
+  plCSharpStatus(PL_CSHARP_CALL* m_RandomInt)(plInt32 iMin, plInt32 iMax, plInt32* out_pValue) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_RandomSeed)(plUInt64 uiSeed) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetClock)(double* out_pSpeed, plUInt32* out_pPaused, double* out_pAccumulatedSeconds, double* out_pDeltaSeconds) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_SetClockSpeed)(double fSpeed) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_SetClockPaused)(plUInt32 uiPaused) = nullptr;
+
+  // ---- profiling
+  /// Names are interned for the life of the process, because profiling scopes keep a view of their name.
+  plCSharpStatus(PL_CSHARP_CALL* m_InternProfileName)(plCSharpUtf8Span name, plUInt64* out_pNameId) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_BeginProfileScope)(plUInt64 uiNameId, plUInt32* out_pDepth) = nullptr;
+  /// Closes every scope at or above uiDepth on this thread.
+  plCSharpStatus(PL_CSHARP_CALL* m_EndProfileScope)(plUInt32 uiDepth) = nullptr;
+};
+
 /// Console output exposed to managed code, behind the native QueryExtension.
 struct plCSharpConsoleApiV1
 {
@@ -438,6 +615,33 @@ struct plCSharpManagedGenerationApiV1
   plUInt32 m_uiVersion = 1;
   plCSharpStatus(PL_CSHARP_CALL* m_Retire)(plUInt64 uiGeneration) = nullptr;
   plCSharpStatus(PL_CSHARP_CALL* m_GetStatus)(plUInt32* out_pPending, plUInt32* out_pOverdue) = nullptr;
+};
+
+struct plCSharpManagedGenerationApiV2
+{
+  plUInt32 m_uiSize = sizeof(plCSharpManagedGenerationApiV2);
+  plUInt32 m_uiVersion = 2;
+  plCSharpStatus(PL_CSHARP_CALL* m_Retire)(plUInt64 uiGeneration) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetStatus)(plUInt32* out_pPending, plUInt32* out_pOverdue) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_GetDiagnostics)(plCSharpBuffer* out_pDiagnosticsJson) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_SweepNow)() = nullptr;
+};
+
+enum class plCSharpPlayModeTransition : plUInt32
+{
+  EnteringPlayMode = 0,
+  ExitingPlayMode = 1,
+  ResetStaticsEnter = 2,
+  ResetStaticsExit = 3,
+};
+
+struct plCSharpManagedLifecycleApiV1
+{
+  plUInt32 m_uiSize = sizeof(plCSharpManagedLifecycleApiV1);
+  plUInt32 m_uiVersion = 1;
+  plCSharpStatus(PL_CSHARP_CALL* m_NotifyCodeDeinitializing)(plUInt64 uiGeneration, plCSharpBuffer* out_pErrorsJson) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_NotifyCodeInitializing)(plUInt64 uiGeneration, plCSharpBuffer* out_pErrorsJson) = nullptr;
+  plCSharpStatus(PL_CSHARP_CALL* m_NotifyPlayMode)(plUInt64 uiGeneration, plCSharpPlayModeTransition transition, plCSharpBuffer* out_pErrorsJson) = nullptr;
 };
 
 /// Managed operations exposed to the native script-resource backend.
@@ -491,3 +695,7 @@ static_assert(sizeof(plCSharpDebugColor) == 16);
 static_assert(sizeof(plCSharpDebugTransform) == 40);
 static_assert(sizeof(plCSharpDebugLine) == 56);
 static_assert(sizeof(plCSharpDebugTriangle) == 52);
+static_assert(sizeof(plCSharpSceneObjectDesc) == 120);
+static_assert(sizeof(plCSharpScenePhysicsQuery) == 176);
+static_assert(sizeof(plCSharpSceneHit) == 80);
+static_assert(sizeof(plCSharpSceneCameraInfo) == 80);

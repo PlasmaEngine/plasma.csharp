@@ -27,6 +27,19 @@ public sealed record ScriptFieldDescriptor(
     ScriptFieldSetter Set,
     IReadOnlyDictionary<string, string> EditorMetadata);
 
+/// <summary>Calls a <see cref="ScriptFunctionAttribute"/> method with arguments already converted to its parameter types.</summary>
+public delegate object? ScriptFunctionInvoker(ComponentScript instance, ReadOnlySpan<object?> arguments);
+
+public sealed record ScriptFunctionParameter(string Name, Type Type);
+
+/// <summary>A <see cref="ScriptFunctionAttribute"/> method. <see cref="ReturnType"/> is <c>typeof(void)</c> when it returns nothing.</summary>
+public sealed record ScriptFunctionDescriptor(
+    ulong Id,
+    string Name,
+    Type ReturnType,
+    IReadOnlyList<ScriptFunctionParameter> Parameters,
+    ScriptFunctionInvoker Invoke);
+
 public sealed record ScriptMessageDescriptor(
     ulong Id,
     string NativeTypeName,
@@ -44,6 +57,10 @@ public sealed class ScriptTypeDescriptor
     public required IReadOnlyDictionary<ScriptLifecycleMethod, ScriptLifecycleInvoker> Lifecycle { get; init; }
     public required IReadOnlyDictionary<ulong, ScriptFieldDescriptor> Fields { get; init; }
     public required IReadOnlyDictionary<ulong, ScriptMessageDescriptor> Messages { get; init; }
+
+    /// <summary>[ScriptFunction] methods. Empty for scripts built before 1.7.0.</summary>
+    public IReadOnlyDictionary<ulong, ScriptFunctionDescriptor> Functions { get; init; } =
+        new ReadOnlyDictionary<ulong, ScriptFunctionDescriptor>(new Dictionary<ulong, ScriptFunctionDescriptor>());
 
     public static IReadOnlyDictionary<TKey, TValue> Freeze<TKey, TValue>(
         IDictionary<TKey, TValue> values) where TKey : notnull =>
@@ -85,6 +102,10 @@ public static class StableId
 
     public static ulong MessageHandler(string fullyQualifiedTypeName, string methodName, string nativeMessageType) =>
         Hash($"pl-csharp/message/v1:{fullyQualifiedTypeName}|{methodName}|{nativeMessageType}");
+
+    /// <summary>The id of a [ScriptFunction]. Never below 64, so it cannot be mistaken for a lifecycle method.</summary>
+    public static ulong ScriptFunction(string fullyQualifiedTypeName, string functionName) =>
+        Hash($"pl-csharp/function/v1:{fullyQualifiedTypeName}|{functionName}") | (1UL << 63);
 
     public static ulong ConsoleCommand(string commandName) =>
         Hash($"pl-csharp/console-command/v1:{commandName}");

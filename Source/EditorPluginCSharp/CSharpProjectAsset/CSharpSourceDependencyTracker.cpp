@@ -7,7 +7,7 @@
 #include <Foundation/IO/OSFile.h>
 #include <Foundation/Profiling/Profiling.h>
 #include <Foundation/Strings/PathUtils.h>
-#include <Foundation/Threading/TaskSystem.h>
+#include <Foundation/Threading/JobSystem.h>
 #include <Foundation/Types/RefCounted.h>
 #include <ToolsFoundation/Project/ToolsProject.h>
 
@@ -126,9 +126,8 @@ struct plCSharpSourceDependencyTracker::Impl
   plMap<plString, SourceEntry> m_Entries;
   plMap<plString, SourceInput> m_PendingUpserts;
   plSet<plString> m_PendingRemovals;
-  plSharedPtr<plDelegateTask<void>> m_pTask;
   plSharedPtr<SourceTaskResult> m_pResult;
-  plTaskGroupID m_TaskGroup;
+  Plasma::JobHandle m_Task;
   plUInt64 m_uiGeneration = 1;
   bool m_bCacheInitialized = false;
   bool m_bFullRefreshPending = false;
@@ -136,13 +135,11 @@ struct plCSharpSourceDependencyTracker::Impl
 
   void CancelTask()
   {
-    if (m_pTask != nullptr)
-      plTaskSystem::CancelTask(
-        m_pTask, plOnTaskRunning::WaitTillFinished).IgnoreResult();
+    if (m_Task.IsValid())
+      m_Task.Cancel(true);
 
-    m_pTask = nullptr;
+    m_Task.Reset();
     m_pResult = nullptr;
-    m_TaskGroup.Invalidate();
   }
 
   void ClearState()
@@ -179,7 +176,7 @@ struct plCSharpSourceDependencyTracker::Impl
 
   void StartPendingTask()
   {
-    if (m_pTask != nullptr || !plToolsProject::IsProjectOpen())
+    if (m_Task.IsValid() || !plToolsProject::IsProjectOpen())
       return;
 
     const bool bFullRefresh = m_bFullRefreshPending;
@@ -214,9 +211,7 @@ struct plCSharpSourceDependencyTracker::Impl
     m_pResult->m_RemovedInputs = std::move(removals);
     plSharedPtr<SourceTaskResult> pResult = m_pResult;
 
-    m_pTask = PL_DEFAULT_NEW(
-      plDelegateTask<void>, "CSharpSourceFingerprint",
-      plTaskNesting::Never,
+    m_Task = Plasma::JobSystem::DispatchTracked(
       [inputs = std::move(inputs), pResult]() mutable
       {
         PL_PROFILE_SCOPE("CSharp.HashSourceInputs");
@@ -246,10 +241,8 @@ struct plCSharpSourceDependencyTracker::Impl
           else
             ++pResult->m_uiCacheMisses;
         }
-      });
-
-    m_TaskGroup = plTaskSystem::StartSingleTask(
-      m_pTask, plTaskPriority::FileAccess);
+      },
+      Plasma::JobLane::IO, Plasma::JobFlags::Leaf, "CSharpSourceFingerprint");
   }
 
   plStatus CompleteTask(bool* out_pWasWritten)
@@ -257,14 +250,13 @@ struct plCSharpSourceDependencyTracker::Impl
     if (out_pWasWritten != nullptr)
       *out_pWasWritten = false;
 
-    if (m_pTask == nullptr)
+    if (!m_Task.IsValid())
       return plStatus(PL_SUCCESS);
 
-    plTaskSystem::WaitForGroup(m_TaskGroup);
-    m_TaskGroup.Invalidate();
+    m_Task.Wait();
+    m_Task.Reset();
 
     plSharedPtr<SourceTaskResult> pResult = m_pResult;
-    m_pTask = nullptr;
     m_pResult = nullptr;
 
     if (pResult->m_uiGeneration != m_uiGeneration ||
@@ -387,8 +379,8 @@ void plCSharpSourceDependencyTracker::NotifyFileChange(
 
 bool plCSharpSourceDependencyTracker::MainThreadTick()
 {
-  if (m_pImpl->m_pTask != nullptr &&
-      plTaskSystem::IsTaskGroupFinished(m_pImpl->m_TaskGroup))
+  if (m_pImpl->m_Task.IsValid() &&
+      m_pImpl->m_Task.IsFinished())
   {
     bool bWasWritten = false;
     const plStatus status = m_pImpl->CompleteTask(&bWasWritten);
@@ -417,7 +409,7 @@ plStatus plCSharpSourceDependencyTracker::EnsureCurrent(
   while (true)
   {
     m_pImpl->StartPendingTask();
-    if (m_pImpl->m_pTask == nullptr)
+    if (!m_pImpl->m_Task.IsValid())
       break;
 
     bool bWasWritten = false;
