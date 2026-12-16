@@ -14,8 +14,6 @@ class plCSharpEditorScriptBackend
 public:
   static void Startup();
   static void Shutdown();
-  static void NotifyFileChanged(const plFileChangedEvent& event);
-  static void TickIdle();
 
 private:
   plResult EnsureInitialized();
@@ -47,8 +45,4 @@ private:
   bool m_bInitAttempted = false;
   void* m_pHostFxrModule = nullptr;
   plEditorScriptBackendApiV1 m_ManagedBackend = {};
-
-  plString m_sWatchedEditorScriptsDir;
-  bool m_bReloadPending = false;
-  plTime m_LastChangeTime;
 };

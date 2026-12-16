@@ -127,47 +127,6 @@ void plCSharpEditorScriptBackend::Shutdown()
   s_pBackend = nullptr;
 }
 
-void plCSharpEditorScriptBackend::NotifyFileChanged(const plFileChangedEvent& event)
-{
-  if (s_pBackend == nullptr || s_pBackend->m_sWatchedEditorScriptsDir.IsEmpty())
-    return;
-
-  if (event.m_Type != plFileChangedEvent::Type::FileAdded &&
-      event.m_Type != plFileChangedEvent::Type::FileChanged &&
-      event.m_Type != plFileChangedEvent::Type::FileRemoved)
-    return;
-
-  plStringBuilder sAbs = event.m_Path.GetAbsolutePath();
-  sAbs.MakeCleanPath();
-
-  if (!sAbs.StartsWith_NoCase(s_pBackend->m_sWatchedEditorScriptsDir))
-    return;
-
-  const plStringView sExt = plPathUtils::GetFileExtension(sAbs);
-  if (!sExt.IsEqual_NoCase("cs"))
-    return;
-
-  s_pBackend->m_bReloadPending = true;
-  s_pBackend->m_LastChangeTime = plTime::Now();
-}
-
-void plCSharpEditorScriptBackend::TickIdle()
-{
-  if (s_pBackend == nullptr || !s_pBackend->m_bReloadPending)
-    return;
-
-  // Debounce rapid multi-file saves by 250 ms before triggering hot reload.
-  if (plTime::Now() - s_pBackend->m_LastChangeTime < plTime::MakeFromMilliseconds(250))
-    return;
-
-  s_pBackend->m_bReloadPending = false;
-  if (plEditorScriptHost* pHost = plEditorScriptHost::GetSingleton())
-  {
-    if (pHost->GetTrustState() == plEditorScriptTrustState::Trusted && pHost->GetActiveScope(s_szLanguage) != nullptr)
-      pHost->RequestReload();
-  }
-}
-
 plResult plCSharpEditorScriptBackend::EnsureInitialized()
 {
   if (m_bInitialized)
@@ -316,15 +275,6 @@ plEditorScriptStatus PL_EDITOR_SCRIPT_CALL plCSharpEditorScriptBackend::OnProjec
   if (pSelf == nullptr)
     return plEditorScriptStatus::NotInitialized;
 
-  plStringBuilder sWatchDir = ToSv(projectDir);
-  if (!sWatchDir.IsEmpty())
-  {
-    sWatchDir.AppendPath("EditorScripts");
-    sWatchDir.MakeCleanPath();
-    pSelf->m_sWatchedEditorScriptsDir = sWatchDir;
-  }
-  pSelf->m_bReloadPending = false;
-
   if (pSelf->EnsureInitialized().Failed() || pSelf->m_ManagedBackend.m_OnProjectOpened == nullptr)
     return plEditorScriptStatus::NotInitialized;
 
@@ -336,9 +286,6 @@ plEditorScriptStatus PL_EDITOR_SCRIPT_CALL plCSharpEditorScriptBackend::OnProjec
   auto* pSelf = static_cast<plCSharpEditorScriptBackend*>(pUserData);
   if (pSelf == nullptr)
     return plEditorScriptStatus::Success;
-
-  pSelf->m_sWatchedEditorScriptsDir.Clear();
-  pSelf->m_bReloadPending = false;
 
   if (!pSelf->m_bInitialized || pSelf->m_ManagedBackend.m_OnProjectClosing == nullptr)
     return plEditorScriptStatus::Success;

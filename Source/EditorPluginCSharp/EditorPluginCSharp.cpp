@@ -198,7 +198,6 @@ namespace
   {
     FlushPendingStampUpdates();
     ReportFinishedImport();
-    plCSharpEditorScriptBackend::TickIdle();
   }
 
   void PluginEventHandler(const plPluginEvent& event)
@@ -261,7 +260,6 @@ namespace
     }
 
     plCSharpSourceDependencyTracker::GetSingleton()->NotifyFileChange(event);
-    plCSharpEditorScriptBackend::NotifyFileChanged(event);
 
     if (plPathUtils::GetFileExtension(event.m_Path.GetAbsolutePath())
           .IsEqual_NoCase("plCSharpProjectAsset"))

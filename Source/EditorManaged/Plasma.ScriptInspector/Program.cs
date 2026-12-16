@@ -102,7 +102,7 @@ internal static class Program
 
         try
         {
-            Assembly assembly = loadContext.LoadFromAssemblyPath(fullAssemblyPath);
+            Assembly assembly = loadContext.LoadFromBytes(fullAssemblyPath);
             IReadOnlyList<ScriptTypeDescriptor> descriptors = DiscoverDescriptors(assembly);
             object manifest = BuildManifest(Path.GetFileName(fullAssemblyPath), descriptors);
 
@@ -372,7 +372,16 @@ internal static class Program
                 string bindings = Path.Combine(_directory, "Plasma.ProjectBindings.dll");
                 if (File.Exists(bindings)) resolvedPath = bindings;
             }
-            return resolvedPath is null ? null : LoadFromAssemblyPath(resolvedPath);
+            return resolvedPath is null ? null : LoadFromBytes(resolvedPath);
+        }
+
+        /// Loads from a copy in memory. A path load maps the file until the collector finalises this context, which
+        /// in the long-lived compiler service can be minutes after Unload(); meanwhile the next build cannot replace
+        /// the game assembly or its bindings.
+        public Assembly LoadFromBytes(string path)
+        {
+            using var stream = new MemoryStream(File.ReadAllBytes(path));
+            return LoadFromStream(stream);
         }
     }
 }

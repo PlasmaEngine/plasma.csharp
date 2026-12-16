@@ -485,6 +485,18 @@ namespace
         bChanged = true;
     }
 
+    // Projects generated before editor scripts existed compile EditorScripts/ into the game assembly,
+    // which has no reference to Plasma.EditorApi.
+    if (contents.FindSubString("EditorScripts/**/*.cs") == nullptr)
+    {
+      const plUInt32 uiBefore = contents.GetElementCount();
+
+      contents.ReplaceAll("**/Plugins/**/*.cs\" />", "**/Plugins/**/*.cs;EditorScripts/**/*.cs\" />");
+
+      if (contents.GetElementCount() != uiBefore)
+        bChanged = true;
+    }
+
     // Projects generated before the bindings had doc comments do not hand the generator the API descriptions.
     if (contents.FindSubString("PlasmaScriptDocs.json") == nullptr && contents.FindSubString("    <AdditionalFiles Include=\"$(PlasmaBindingManifest)\" />\n") != nullptr)
     {
@@ -801,7 +813,9 @@ namespace
            // whole checkout in Plugins/.source. That is somebody else's code: compiling it into the
            // game assembly duplicates every type the package already ships, and indexing it turns
            // hundreds of plugin files into project script assets.
-           clean.FindSubString("/plugins/") != nullptr;
+           clean.FindSubString("/plugins/") != nullptr ||
+           // <project>/EditorScripts is the editor-scripts assembly, built against Plasma.EditorApi, not game code.
+           clean.StartsWith("/editorscripts/");
   }
 
   plResult ParseSigned(plStringView sValue, plInt64& out_iValue)
@@ -1846,8 +1860,9 @@ plStatus plCSharpProjectAssetDocument::CreateInitialProject()
   // Plugins/ holds installed packages, and a package built from source keeps its entire checkout in
   // Plugins/.source. Compiling that into the game assembly duplicates every type the package already
   // ships as a reference, which fails in ways that point at the game's own scripts.
+  // EditorScripts/ is the editor-scripts assembly, built separately against Plasma.EditorApi.
   projectXml.Append("    <Compile Include=\"**/*.cs\" Exclude=\"**/.git/**/*.cs;**/AssetCache/**/*.cs;**/bin/**/*.cs;"
-                    "**/Intermediate/**/*.cs;**/obj/**/*.cs;**/Plugins/**/*.cs\" />\n");
+                    "**/Intermediate/**/*.cs;**/obj/**/*.cs;**/Plugins/**/*.cs;EditorScripts/**/*.cs\" />\n");
   projectXml.Append("    <CompilerVisibleProperty Include=\"PlasmaSourceRoot\" />\n");
   projectXml.Append("    <AdditionalFiles Include=\"$(PlasmaBindingManifest)\" />\n");
   // The engine API's descriptions, written beside the manifest; they become the bindings' doc comments.
