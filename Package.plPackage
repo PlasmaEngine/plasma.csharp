@@ -21,9 +21,9 @@ PackageInfo
 	// Must equal plSdkVersion::GetAbiTag() of the engine these binaries were built
 	// against. The build configuration is part of it - a Development and a Shipping
 	// build do not share a binary interface.
-	string %MinEngineVersion{"0.13.0"}
-	string %MaxEngineVersion{"0.13.0"}
-	string %AbiTag{"win64-msvc19-0.13.0-abi7-dev"}
+	string %MinEngineVersion{"0.14.0"}
+	string %MaxEngineVersion{"0.14.0"}
+	string %AbiTag{"win64-msvc19-0.14.0-abi20-dev"}
 
 	// ---- presentation ---------------------------------------------------------
 	string %DisplayName{"C#"}
