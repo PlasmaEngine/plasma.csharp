@@ -12,13 +12,13 @@ namespace Plasma.ScriptCompiler;
 /// SdkVersion and SdkHost (the dotnet launcher) for "sdk". Forced records a PLASMA_CSHARP_COMPILER override. Release is
 /// a project export: always the bundled compiler, whatever is installed and whatever the override says.
 internal sealed record BuildRequest(string Project, string Manifest, string Configuration, string Output, string Evaluator = Evaluators.Auto,
-    string SdkVersion = "", string SdkHost = "", string Forced = "", bool Release = false);
+    string SdkVersion = "", string SdkHost = "", string Forced = "", bool Release = false, bool EditorScripts = false);
 /// CompilerPath is the "C# compiler path: ..." line of the build that produced this response.
 internal sealed record BuildResponse(bool Success, string Diagnostics, bool CanFallback = false, string CompilerPath = "");
 
 internal static class Program
 {
-    private const int ProtocolVersion = 3;
+    private const int ProtocolVersion = 4;
     private static readonly Lazy<string> ToolIdentity = new(() =>
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -48,17 +48,22 @@ internal static class Program
             }
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             bool release = false;
+            bool editorScripts = false;
             for (int i = 0; i < args.Length; ++i)
             {
                 if (args[i] == "--release") { release = true; continue; }
+                if (args[i] == "--editor-scripts") { editorScripts = true; continue; }
                 if (i + 1 >= args.Length) throw new ArgumentException($"'{args[i]}' needs a value.");
                 values.Add(args[i], args[++i]);
             }
             string evaluator = values.GetValueOrDefault("--evaluator", Evaluators.Auto);
             if (evaluator is not (Evaluators.Sdk or Evaluators.Bundled or Evaluators.Auto))
                 throw new ArgumentException($"Unknown --evaluator '{evaluator}'. Use sdk, bundled or auto.");
+            string manifest = values.TryGetValue("--manifest", out string? rawManifest) && rawManifest.Length > 0
+                ? Path.GetFullPath(rawManifest)
+                : string.Empty;
             var request = Resolve(new BuildRequest(Path.GetFullPath(values["--project"]),
-                Path.GetFullPath(values["--manifest"]), values["--configuration"], Path.GetFullPath(values["--output"]), evaluator, Release: release));
+                manifest, values["--configuration"], Path.GetFullPath(values["--output"]), evaluator, Release: release, EditorScripts: editorScripts));
             string identity = $"{ProtocolVersion}|{ToolIdentity.Value}|{AppContext.BaseDirectory}|{request.Project}|{request.Configuration}";
             string pipeName = "Plasma.CSharp." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..24];
             BuildResponse response = await Request(pipeName, request);

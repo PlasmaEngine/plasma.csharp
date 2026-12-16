@@ -44,7 +44,7 @@ internal sealed class CompilerSession : IDisposable
         var timer = Stopwatch.StartNew();
         if (!request.Configuration.Equals("Development", StringComparison.OrdinalIgnoreCase))
             throw new NotSupportedException("Persistent compilation and in-place updates are limited to Development. Other configurations use the project's normal CLI settings.");
-        if (!File.Exists(request.Project) || !File.Exists(request.Manifest))
+        if (!File.Exists(request.Project) || (!request.EditorScripts && !File.Exists(request.Manifest)))
             return new(false, "The C# project or binding manifest is missing.\n");
         string projectDirectory = Path.GetDirectoryName(request.Project)!;
         string configurationHash = ConfigurationHash(projectDirectory, request);
@@ -113,7 +113,7 @@ internal sealed class CompilerSession : IDisposable
             _pdb = pdb.ToArray();
             _xml = xml?.ToArray();
             double emitMs = stage.Elapsed.TotalMilliseconds; stage.Restart();
-            _updates = JsonSerializer.Serialize(_hotReload.Compile((CSharpCompilation)generated, _pe, _pdb));
+            _updates = request.EditorScripts ? "[]" : JsonSerializer.Serialize(_hotReload.Compile((CSharpCompilation)generated, _pe, _pdb));
             _diagnostics += $"Compiler stages: generators {generatorsMs:F1} ms, diagnostics {diagnosticsMs:F1} ms, analyzers {analyzersMs:F1} ms, emit {emitMs:F1} ms, deltas {stage.Elapsed.TotalMilliseconds:F1} ms.\n";
             _descriptor = null;
             _successfulHash = inputHash;
@@ -129,15 +129,18 @@ internal sealed class CompilerSession : IDisposable
         File.WriteAllBytes(Path.ChangeExtension(target, ".pdb"), _pdb!);
         if (_xml is not null) File.WriteAllBytes(Path.ChangeExtension(target, ".xml"), _xml);
         CopyDependencies(request.Output);
-        if (_bindingPe is not null) File.WriteAllBytes(Path.Combine(request.Output, "Plasma.ProjectBindings.dll"), _bindingPe);
-        string descriptors = Path.Combine(request.Output, "Plasma.ScriptDescriptors.json");
-        if (_descriptor is null)
+        if (!request.EditorScripts)
         {
-            Plasma.ScriptInspector.Program.Inspect(target, descriptors);
-            _descriptor = File.ReadAllText(descriptors);
+            if (_bindingPe is not null) File.WriteAllBytes(Path.Combine(request.Output, "Plasma.ProjectBindings.dll"), _bindingPe);
+            string descriptors = Path.Combine(request.Output, "Plasma.ScriptDescriptors.json");
+            if (_descriptor is null)
+            {
+                Plasma.ScriptInspector.Program.Inspect(target, descriptors);
+                _descriptor = File.ReadAllText(descriptors);
+            }
+            else File.WriteAllText(descriptors, _descriptor);
+            File.WriteAllText(Path.Combine(request.Output, "Plasma.HotReload.json"), _updates!);
         }
-        else File.WriteAllText(descriptors, _descriptor);
-        File.WriteAllText(Path.Combine(request.Output, "Plasma.HotReload.json"), _updates!);
         return new(true, CompilerPath() + "\n" + _diagnostics + $"C# compiler: {(reused ? "cached artifact" : changed ? "incremental compilation" : "initial compilation")}, {timer.Elapsed.TotalMilliseconds:F1} ms.\n", CompilerPath: CompilerPath());
     }
 

@@ -13,6 +13,7 @@
 #include <EditorPluginCSharp/Actions/CSharpActions.h>
 #include <EditorPluginCSharp/CSharpProjectAsset/CSharpProjectAsset.h>
 #include <EditorPluginCSharp/CSharpProjectAsset/CSharpSourceDependencyTracker.h>
+#include <EditorPluginCSharp/EditorScripting/CSharpEditorScriptBackend.h>
 #include <EditorPluginCSharp/Preferences/CSharpPreferences.h>
 #include <EditorPluginCSharp/Tests/CSharpTestRunner.h>
 #include <Foundation/Configuration/Plugin.h>
@@ -444,10 +445,12 @@ namespace
     }
 
     plRegisterCSharpTestRunner();
+    plCSharpEditorScriptBackend::Startup();
   }
 
   void OnUnloadPlugin()
   {
+    plCSharpEditorScriptBackend::Shutdown();
     plUnregisterCSharpTestRunner();
 
     if (plScriptTools* pTools = plScriptTools::GetSingleton())

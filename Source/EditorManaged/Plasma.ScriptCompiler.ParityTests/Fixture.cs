@@ -67,7 +67,7 @@ internal sealed class Fixture : IDisposable
               </PropertyGroup>
 
               <ItemGroup>
-                <Compile Include="**/*.cs" Exclude="**/.git/**/*.cs;**/AssetCache/**/*.cs;**/bin/**/*.cs;**/Intermediate/**/*.cs;**/obj/**/*.cs;**/Plugins/**/*.cs" />
+                <Compile Include="**/*.cs" Exclude="**/.git/**/*.cs;**/AssetCache/**/*.cs;**/bin/**/*.cs;**/Intermediate/**/*.cs;**/obj/**/*.cs;**/Plugins/**/*.cs;EditorScripts/**/*.cs" />
                 <CompilerVisibleProperty Include="PlasmaSourceRoot" />
                 <AdditionalFiles Include="$(PlasmaBindingManifest)" />
                 <AdditionalFiles Include="$([System.IO.Path]::GetDirectoryName($(PlasmaBindingManifest)))/PlasmaScriptDocs.json" Condition="Exists('$([System.IO.Path]::GetDirectoryName($(PlasmaBindingManifest)))/PlasmaScriptDocs.json')" />
