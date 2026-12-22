@@ -10,13 +10,13 @@ using PlasmaBuild.Core.Rules;
 
 public static class PlasmaPackageDotNet
 {
-    public const string RuntimeVersion = "10.0.10";
+    public const string RuntimeVersion = "10.0.16";
     public const string SdkVersion = "10.0.301";
 
     private const string HostPackageName = "microsoft.netcore.app.host.win-x64." + RuntimeVersion + ".nupkg";
     private const string HostPackageUrl =
         "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.host.win-x64/" + RuntimeVersion + "/" + HostPackageName;
-    private const string HostPackageSha256 = "39713E65938F3BC8CCEE343DD377E01049844C3484731AB9B29085E650BA19BD";
+    private const string HostPackageSha256 = "D62E00BBC67DCF36519F938FC36CDA246DA8DB8C06AC9DF98F31BAC9B3206555";
 
     public static bool IsCSharpHostSupported(BuildContext context, out string disabledReason)
     {
