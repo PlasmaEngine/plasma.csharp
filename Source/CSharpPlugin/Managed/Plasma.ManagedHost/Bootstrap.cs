@@ -1719,6 +1719,10 @@ public static unsafe partial class Bootstrap
         type.IsValueType && type.GetInterfaces().Any(static candidate =>
             candidate.IsGenericType && candidate.GetGenericTypeDefinition() == typeof(INativeComponent<>));
 
+    private static bool IsNativeObjectType(Type type) =>
+        type == typeof(NativeObject) || type == typeof(World) || type == typeof(GameObject) ||
+        type == typeof(Component) || IsComponentWrapper(type);
+
     private static object ConvertObjectHandle(CSharpValue value, Type targetType)
     {
         bool componentWrapper = IsComponentWrapper(targetType);
@@ -2109,16 +2113,18 @@ public static unsafe partial class Bootstrap
             Type propertyType,
             JsonSerializerOptions options)
         {
+            // The engine writes null for an empty value and for an object that no longer exists.
             if (value.ValueKind == JsonValueKind.Null)
             {
-                return Nullable.GetUnderlyingType(propertyType) is not null ||
-                       !propertyType.IsValueType
-                    ? null
-                    : throw new JsonException(
-                        $"JSON null cannot be assigned to generated message property type '{propertyType}'.");
+                return propertyType.IsValueType ? Activator.CreateInstance(propertyType) : null;
             }
 
             Type effectiveType = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+            if (value.ValueKind == JsonValueKind.Object && IsNativeObjectType(effectiveType))
+            {
+                return ReadObjectHandle(value, effectiveType);
+            }
+
             if (effectiveType.IsEnum)
             {
                 if (value.ValueKind == JsonValueKind.String)
@@ -2154,6 +2160,26 @@ public static unsafe partial class Bootstrap
                 value.GetRawText(),
                 propertyType,
                 options);
+        }
+
+        private static object ReadObjectHandle(JsonElement value, Type targetType)
+        {
+            if (!TryGetJsonProperty(value, "Id", out JsonElement id) ||
+                !TryGetJsonProperty(value, "Generation", out JsonElement generation) ||
+                !TryGetJsonProperty(value, "Kind", out JsonElement kind))
+            {
+                throw new JsonException(
+                    $"An object for '{targetType}' must be encoded with its Id, Generation and Kind.");
+            }
+
+            var handle = new CSharpValue
+            {
+                Kind = CSharpValueKind.ObjectHandle,
+                Flags = (CSharpValueFlags)(kind.GetUInt32() << 8),
+                Payload0 = id.GetUInt64(),
+                Payload1 = generation.GetUInt64(),
+            };
+            return ConvertObjectHandle(handle, targetType);
         }
 
         private static bool TryGetJsonProperty(
