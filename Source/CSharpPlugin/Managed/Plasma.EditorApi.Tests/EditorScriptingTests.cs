@@ -23,6 +23,7 @@ public unsafe class EditorScriptingTests : IDisposable
     private static readonly List<string> s_uiCalls = [];
     private static readonly List<string> s_txLog = [];
     private static bool s_drawDefaultCalled;
+    private static uint s_pressedButton;
     private static string s_excludedProp = string.Empty;
     private static (string Prop, PropertyVisibility Vis, string Label) s_lastMetaState;
 
@@ -62,6 +63,7 @@ public unsafe class EditorScriptingTests : IDisposable
         s_uiCalls.Clear();
         s_txLog.Clear();
         s_drawDefaultCalled = false;
+        s_pressedButton = 0;
         s_excludedProp = string.Empty;
         s_lastMetaState = default;
 
@@ -84,6 +86,7 @@ public unsafe class EditorScriptingTests : IDisposable
         {
             Size = (uint)sizeof(UiApiV1),
             Version = 1,
+            ShowMessageBox = &StubUiShowMessageBox,
             Section = &StubUiSection,
             Button = &StubUiButton,
             Label = &StubUiLabel,
@@ -161,6 +164,27 @@ public unsafe class EditorScriptingTests : IDisposable
 
         var ordered = EditorBootstrap.SortPackagesTopologically(specs);
         Assert.Equal<string>(["pkg.core", "pkg.ui", "pkg.app"], ordered.Select(p => p.Id));
+    }
+
+    [Fact]
+    public void MessageBox_UsesTheButtonBitsOfTheEditor()
+    {
+        fixed (NativeApiV1* pNative = &s_nativeApi)
+        {
+            EditorNativeBridge.Bind(pNative);
+
+            // plEditorUiMessageButton
+            const uint yes = 1u << 4;
+            const uint no = 1u << 7;
+            const uint cancel = 1u << 14;
+
+            s_pressedButton = no;
+            Assert.Equal(MessageBoxButtons.No, EditorContext.ShowMessageBox("Pack", "Replace the texture?", MessageBoxButtons.YesNoCancel));
+            Assert.Equal([$"MessageBox:Pack:Replace the texture?:{yes | no | cancel}"], s_uiCalls);
+
+            s_pressedButton = cancel;
+            Assert.Equal(MessageBoxButtons.Cancel, EditorContext.ShowMessageBox("Pack", "Go on?", MessageBoxButtons.OkCancel));
+        }
     }
 
     [Fact]
@@ -507,6 +531,14 @@ public unsafe class EditorScriptingTests : IDisposable
     private static EditorScriptStatus StubDrawDefaultInspector(EditorHandle hSession)
     {
         s_drawDefaultCalled = true;
+        return EditorScriptStatus.Success;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static EditorScriptStatus StubUiShowMessageBox(Utf8Span title, Utf8Span message, uint buttons, uint* pResult)
+    {
+        s_uiCalls.Add($"MessageBox:{EditorNativeBridge.ReadSpan(title)}:{EditorNativeBridge.ReadSpan(message)}:{buttons}");
+        *pResult = s_pressedButton;
         return EditorScriptStatus.Success;
     }
 
