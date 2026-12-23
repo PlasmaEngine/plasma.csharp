@@ -87,6 +87,7 @@ public unsafe class EditorScriptingTests : IDisposable
             Section = &StubUiSection,
             Button = &StubUiButton,
             Label = &StubUiLabel,
+            Dropdown = &StubUiDropdown,
         };
         s_inspectorApi = new InspectorApiV1
         {
@@ -146,6 +147,26 @@ public unsafe class EditorScriptingTests : IDisposable
                 throw new InvalidOperationException("Boom");
             }));
             Assert.Equal(["Start:AbortedEdit", "Cancel"], s_txLog);
+        }
+    }
+
+    [Fact]
+    public void Dropdown_ReportsIndexOfChosenText()
+    {
+        fixed (NativeApiV1* pNative = &s_nativeApi)
+        {
+            EditorNativeBridge.Bind(pNative);
+            var callbacks = new Dictionary<uint, Action<EditorScriptValue>>();
+            var chosen = new List<int>();
+
+            new UiBuilder(default, callbacks).Dropdown("Colour", "Red", ["Red", "Green", "Blue"], chosen.Add);
+            Assert.Equal(["Dropdown:Colour:Red:[\"Red\",\"Green\",\"Blue\"]"], s_uiCalls);
+
+            var onChosen = Assert.Single(callbacks).Value;
+            SendText(onChosen, "Blue");
+            SendText(onChosen, "Red");
+            SendText(onChosen, "Yellow");
+            Assert.Equal<int>([2, 0], chosen);
         }
     }
 
@@ -501,6 +522,20 @@ public unsafe class EditorScriptingTests : IDisposable
     {
         s_uiCalls.Add("Label:" + EditorNativeBridge.ReadSpan(text));
         return EditorScriptStatus.Success;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static EditorScriptStatus StubUiDropdown(EditorHandle hSession, Utf8Span label, Utf8Span current, Utf8Span options, uint cbId)
+    {
+        s_uiCalls.Add($"Dropdown:{EditorNativeBridge.ReadSpan(label)}:{EditorNativeBridge.ReadSpan(current)}:{EditorNativeBridge.ReadSpan(options)}");
+        return EditorScriptStatus.Success;
+    }
+
+    private static void SendText(Action<EditorScriptValue> callback, string text)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        fixed (byte* pText = utf8)
+            callback(new EditorScriptValue { Kind = EditorScriptValueKind.Utf8String, StringData = pText, StringLength = (uint)utf8.Length });
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
