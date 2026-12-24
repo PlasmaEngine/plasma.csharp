@@ -2,13 +2,14 @@ using System.Runtime.InteropServices;
 
 namespace Plasma.EditorApi;
 
+// The bits are those of plEditorUiMessageButton in the editor.
 [Flags]
 public enum MessageBoxButtons : uint
 {
     Ok = 1 << 0,
-    Cancel = 1 << 1,
-    Yes = 1 << 2,
-    No = 1 << 3,
+    Yes = 1 << 4,
+    No = 1 << 7,
+    Cancel = 1 << 14,
     OkCancel = Ok | Cancel,
     YesNo = Yes | No,
     YesNoCancel = Yes | No | Cancel,
