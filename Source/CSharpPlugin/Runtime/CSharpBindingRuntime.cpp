@@ -350,6 +350,11 @@ namespace
       return PL_SUCCESS;
     }
 
+    // Text stays a string: a view would point into the string that the assignment below frees.
+    // Engine functions and properties that take a view read it from the string.
+    if (targetType == plVariantType::StringView && out_value.IsA<plString>())
+      return PL_SUCCESS;
+
     plResult conversionResult = PL_FAILURE;
     plVariant converted = out_value.ConvertTo(targetType, &conversionResult);
     if (conversionResult.Failed())

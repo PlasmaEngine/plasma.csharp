@@ -19,6 +19,44 @@
 #include <Foundation/IO/OSFile.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
 
+/// Takes text the way engine code does: as views.
+struct plScriptExtensionClass_CSharpTextTest
+{
+  static plString Join(plStringView sFirst, plStringView sSecond, plStringView sThird)
+  {
+    return plStringBuilder(sFirst, "|", sSecond, "|", sThird);
+  }
+
+  plStringView GetText() const { return m_sText; }
+  void SetText(plStringView sText) { m_sText = sText; }
+
+  plString m_sText;
+};
+
+PL_DECLARE_REFLECTABLE_TYPE(PL_NO_LINKAGE, plScriptExtensionClass_CSharpTextTest);
+
+// clang-format off
+PL_BEGIN_STATIC_REFLECTED_TYPE(plScriptExtensionClass_CSharpTextTest, plNoBase, 1, plRTTINoAllocator)
+{
+  PL_BEGIN_PROPERTIES
+  {
+    PL_ACCESSOR_PROPERTY("Text", GetText, SetText),
+  }
+  PL_END_PROPERTIES;
+  PL_BEGIN_FUNCTIONS
+  {
+    PL_SCRIPT_FUNCTION_PROPERTY(Join, In, "First", In, "Second", In, "Third"),
+  }
+  PL_END_FUNCTIONS;
+  PL_BEGIN_ATTRIBUTES
+  {
+    new plScriptExtensionAttribute("CSharpTextTest"),
+  }
+  PL_END_ATTRIBUTES;
+}
+PL_END_STATIC_REFLECTED_TYPE;
+// clang-format on
+
 namespace
 {
   plCSharpUtf8Span Span(plStringView text) { return {text.GetStartPointer(), text.GetElementCount()}; }
@@ -403,6 +441,79 @@ namespace
     return PL_SUCCESS;
   }
 
+  plCSharpValue TextValue(plStringView sText)
+  {
+    plCSharpValue value;
+    value.m_Kind = plCSharpValueKind::Utf8String;
+    value.m_uiPayload0 = reinterpret_cast<plUInt64>(sText.GetStartPointer());
+    value.m_uiPayload1 = sText.GetElementCount();
+    return value;
+  }
+
+  /// Engine functions and properties that take views get every text of a call unchanged.
+  plResult TestTextArguments()
+  {
+    const plRTTI* pType = plGetStaticRTTI<plScriptExtensionClass_CSharpTextTest>();
+
+    plScriptBindingSnapshot snapshot;
+    PL_SUCCEED_OR_RETURN(plScriptBindingRegistry::CreateSnapshot(snapshot));
+
+    plUInt64 uiJoin = 0;
+    for (const plScriptBindingFunctionDesc& function : snapshot.m_Functions)
+    {
+      if (function.m_sDeclaringTypeName == pType->GetTypeName() && function.m_sNativeName == "Join")
+        uiJoin = function.m_uiStableId;
+    }
+
+    plUInt64 uiText = 0;
+    for (const plScriptBindingPropertyDesc& property : snapshot.m_Properties)
+    {
+      if (property.m_sDeclaringTypeName == pType->GetTypeName() && property.m_sNativeName == "Text")
+        uiText = property.m_uiStableId;
+    }
+
+    PL_SUCCEED_OR_RETURN(Require(uiJoin != 0 && uiText != 0, "Find the text bindings"));
+
+    plWorldDesc worldDesc("CSharp text arguments");
+    plWorld world(worldDesc);
+    PL_LOCK(world.GetWriteMarker());
+    plDynamicArray<plCSharpObjectHandle> borrowed;
+    plCSharpExecutionScope scope(&world, &borrowed);
+
+    auto& bindings = plCSharpBindingRuntime::GetSingleton();
+    PL_SUCCEED_OR_RETURN(bindings.Startup());
+    PL_SCOPE_EXIT(bindings.Shutdown());
+
+    // Freed text can still be read until its memory is used again, so one call proves nothing.
+    for (plUInt32 i = 0; i < 100; ++i)
+    {
+      plStringBuilder sFirst, sSecond, sThird, sExpected;
+      sFirst.SetFormat("Table {}", i);
+      sSecond.SetFormat("Row {} with a name that is longer than the text a string holds in place", i);
+      sThird.SetFormat("Column {}", i);
+      sExpected.Set(sFirst, "|", sSecond, "|", sThird);
+
+      const plCSharpValue texts[] = {TextValue(sFirst), TextValue(sSecond), TextValue(sThird)};
+      plCSharpValue result;
+      PL_SUCCEED_OR_RETURN(Require(bindings.InvokeReflected(uiJoin, {}, texts, 3, &result) == plCSharpStatus::Success, "Pass three texts"));
+
+      const plString sJoined = plStringView(reinterpret_cast<const char*>(result.m_uiPayload0), static_cast<plUInt32>(result.m_uiPayload1));
+      bindings.ReleaseValue(&result);
+      PL_SUCCEED_OR_RETURN(Require(sJoined == sExpected, "Every text reaches its own parameter"));
+    }
+
+    plScriptExtensionClass_CSharpTextTest object;
+    auto& registry = plCSharpObjectRegistry::GetSingleton();
+    const plCSharpObjectHandle hObject = registry.RegisterObject(&object, pType, plCSharpNativeObjectKind::ReflectedObject);
+    PL_SCOPE_EXIT(registry.UnregisterObject(hObject));
+
+    const plStringView sText = "A property whose setter takes a view";
+    const plCSharpValue text = TextValue(sText);
+    plCSharpValue result;
+    PL_SUCCEED_OR_RETURN(Require(bindings.InvokeReflected(uiText, hObject, &text, 1, &result) == plCSharpStatus::Success, "Set a text property"));
+    return Require(object.m_sText == sText, "The property holds the text");
+  }
+
   /// Handle-registry and execution-scope behaviour that needs no managed code or fixture.
   plResult TestHandleRegistry()
   {
@@ -638,6 +749,7 @@ public:
   {
     PL_SUCCEED_OR_RETURN(TestHandleRegistry());
     PL_SUCCEED_OR_RETURN(MeasureEngineCalls());
+    PL_SUCCEED_OR_RETURN(TestTextArguments());
     PL_SUCCEED_OR_RETURN(TestSceneApi());
 
     // The fixture-free checks above can run alone with -registryOnly.
