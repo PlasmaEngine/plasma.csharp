@@ -114,8 +114,18 @@ public sealed unsafe class UiBuilder
     {
         if (EditorNativeBridge.Ui == null || EditorNativeBridge.Ui->Dropdown == null)
             return;
-        uint cbId = Register(onSelected != null ? v => onSelected((int)v.IntValue) : null);
-        string optsJson = JsonSerializer.Serialize(options);
+
+        string[] choices = options.ToArray();
+        uint cbId = Register(onSelected != null ? v =>
+        {
+            // The editor reports the text of the chosen option.
+            var copy = v;
+            int index = Array.IndexOf(choices, EditorValueMarshal.FromNative(ref copy)?.ToString());
+            if (index >= 0)
+                onSelected(index);
+        } : null);
+
+        string optsJson = JsonSerializer.Serialize(choices);
         EditorNativeBridge.WithUtf8(label, lblSpan =>
             EditorNativeBridge.WithUtf8(currentText, curSpan =>
                 EditorNativeBridge.WithUtf8(optsJson, optSpan =>
