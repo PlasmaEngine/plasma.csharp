@@ -59,6 +59,10 @@ public:
   plResult DispatchMessage(plUInt64 uiMessageHandlerId, plStringView sPayloadJson);
   plResult DispatchManagedMessage(plUInt64 uiMessageId, plUInt64 uiPayloadToken);
 
+  /// Registers the object that a game object or component handle names, so the script can use and keep it.
+  /// Returns an empty handle when that object no longer exists.
+  plCSharpObjectHandle BorrowObject(const plVariant& objectHandle);
+
   virtual void SetInstanceVariable(const plHashedString& sName, const plVariant& value) override;
   virtual void SetInstanceVariables(const plArrayMap<plHashedString, plVariant>& parameters) override;
   virtual plVariant GetInstanceVariable(const plHashedString& sName) override;

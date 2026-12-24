@@ -18,6 +18,22 @@
       "hidden": false,
       "excludedFromScript": false,
       "attributes": []
+    },
+    {
+      "id": "0000000000000002",
+      "canonicalIdentity": "type:plMsgBeaconTouched",
+      "nativeName": "plMsgBeaconTouched",
+      "pluginName": "Test",
+      "parentNativeName": "plMessage",
+      "scriptExtensionName": "",
+      "flags": 8,
+      "variantType": 0,
+      "typeVersion": 1,
+      "typeSize": 1,
+      "canAllocate": true,
+      "hidden": false,
+      "excludedFromScript": false,
+      "attributes": []
     }
   ],
   "properties": [
@@ -31,6 +47,45 @@
       "flags": 1,
       "valueTypeId": "0000000000000000",
       "valueTypeName": "bool",
+      "hasDefaultValue": false,
+      "attributes": []
+    },
+    {
+      "id": "0000000000000011",
+      "canonicalIdentity": "property:plMsgBeaconTouched.Visitor",
+      "declaringTypeId": "0000000000000002",
+      "declaringTypeName": "plMsgBeaconTouched",
+      "nativeName": "Visitor",
+      "category": 1,
+      "flags": 8,
+      "valueTypeId": "0000000000000000",
+      "valueTypeName": "plGameObjectHandle",
+      "hasDefaultValue": false,
+      "attributes": []
+    },
+    {
+      "id": "0000000000000012",
+      "canonicalIdentity": "property:plMsgBeaconTouched.Contact",
+      "declaringTypeId": "0000000000000002",
+      "declaringTypeName": "plMsgBeaconTouched",
+      "nativeName": "Contact",
+      "category": 1,
+      "flags": 8,
+      "valueTypeId": "0000000000000000",
+      "valueTypeName": "plComponentHandle",
+      "hasDefaultValue": false,
+      "attributes": []
+    },
+    {
+      "id": "0000000000000013",
+      "canonicalIdentity": "property:plMsgBeaconTouched.Value",
+      "declaringTypeId": "0000000000000002",
+      "declaringTypeName": "plMsgBeaconTouched",
+      "nativeName": "Value",
+      "category": 1,
+      "flags": 1,
+      "valueTypeId": "0000000000000000",
+      "valueTypeName": "plVariant",
       "hasDefaultValue": false,
       "attributes": []
     }
@@ -49,6 +104,24 @@
       ],
       "writableProperties": [
         "0000000000000010"
+      ]
+    },
+    {
+      "id": "0000000000000021",
+      "canonicalIdentity": "message:plMsgBeaconTouched",
+      "typeId": "0000000000000002",
+      "typeName": "plMsgBeaconTouched",
+      "parentTypeId": "0000000000000000",
+      "parentTypeName": "plMessage",
+      "properties": [
+        "0000000000000011",
+        "0000000000000012",
+        "0000000000000013"
+      ],
+      "writableProperties": [
+        "0000000000000011",
+        "0000000000000012",
+        "0000000000000013"
       ]
     }
   ],

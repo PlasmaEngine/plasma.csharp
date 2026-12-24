@@ -105,6 +105,14 @@ public sealed partial class RotatingBeacon : ComponentScript
     }
 
     [MessageHandler]
+    private void OnBeaconTouched(in MsgBeaconTouched message)
+    {
+        TargetGameObject = message.Visitor;
+        TargetComponent = message.Contact;
+        Target = message.Value.IsNull ? default : (NativeObject)message.Value;
+    }
+
+    [MessageHandler]
     private void OnSetBeaconSpeed(SetBeaconSpeed message)
     {
         DegreesPerSecond = message.DegreesPerSecond;

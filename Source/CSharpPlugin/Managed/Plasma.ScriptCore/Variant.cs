@@ -496,7 +496,7 @@ internal sealed class VariantJsonConverter : System.Text.Json.Serialization.Json
                 return reader.GetDouble();
             case System.Text.Json.JsonTokenType.StartObject:
             {
-                // Vectors and colours arrive as objects of named components.
+                // Vectors, colours and engine objects arrive as JSON objects with named members.
                 using var document = System.Text.Json.JsonDocument.ParseValue(ref reader);
                 System.Text.Json.JsonElement element = document.RootElement;
                 float Component(string name) => element.TryGetProperty(name, out var c) ? c.GetSingle() : 0f;
@@ -510,6 +510,12 @@ internal sealed class VariantJsonConverter : System.Text.Json.Serialization.Json
                     return new Vec2(Component("X"), Component("Y"));
                 if (element.TryGetProperty("Seconds", out var seconds))
                     return Time.FromSeconds(seconds.GetDouble());
+                if (element.TryGetProperty("Generation", out var generation))
+                {
+                    ulong id = element.GetProperty("Id").GetUInt64();
+                    var kind = (NativeObjectKind)element.GetProperty("Kind").GetUInt32();
+                    return new NativeObject(id, generation.GetUInt64(), kind);
+                }
                 return default;
             }
             default:

@@ -39,6 +39,52 @@ namespace
     return result;
   }
 
+  /// Registers an object with the script instance of the current execution scope.
+  /// Returns an empty handle when that is not possible.
+  static plCSharpObjectHandle RegisterBorrowedObject(const plTypedPointer& pointer)
+  {
+    plCSharpNativeObjectKind kind = plCSharpNativeObjectKind::ReflectedObject;
+    if (pointer.m_pType->IsDerivedFrom<plWorld>())
+      kind = plCSharpNativeObjectKind::World;
+    else if (pointer.m_pType->IsDerivedFrom<plGameObject>())
+      kind = plCSharpNativeObjectKind::GameObject;
+    else if (pointer.m_pType->IsDerivedFrom<plComponent>())
+      kind = plCSharpNativeObjectKind::Component;
+
+    auto& registry = plCSharpObjectRegistry::GetSingleton();
+    const plCSharpObjectHandle handle = registry.RegisterObject(pointer.m_pObject, pointer.m_pType, kind);
+    if (handle.m_uiValue == 0 || plCSharpExecutionScope::TrackBorrowedHandle(handle))
+      return handle;
+
+    registry.UnregisterObject(handle);
+    return {};
+  }
+
+  /// The object that a game object or component handle names, or an empty value when it no longer exists.
+  /// Every other value is returned unchanged.
+  static plVariant ResolveObjectHandle(plWorld* pWorld, const plVariant& value)
+  {
+    if (value.IsA<plGameObjectHandle>())
+    {
+      plGameObject* pObject = nullptr;
+      if (pWorld == nullptr || !pWorld->TryGetObject(value.Get<plGameObjectHandle>(), pObject))
+        return {};
+
+      return plTypedPointer(pObject, plGetStaticRTTI<plGameObject>());
+    }
+
+    if (value.IsA<plComponentHandle>())
+    {
+      plComponent* pComponent = nullptr;
+      if (pWorld == nullptr || !pWorld->TryGetComponent(value.Get<plComponentHandle>(), pComponent))
+        return {};
+
+      return plTypedPointer(pComponent, pComponent->GetDynamicRTTI());
+    }
+
+    return value;
+  }
+
   static plResult VariantToManagedValue(const plVariant& value, plCSharpValue& out_value)
   {
     out_value = {};
@@ -183,28 +229,12 @@ namespace
         if (pointer.m_pType == nullptr)
           return PL_FAILURE;
 
-        plCSharpNativeObjectKind kind = plCSharpNativeObjectKind::ReflectedObject;
-        if (pointer.m_pType->IsDerivedFrom<plWorld>())
-          kind = plCSharpNativeObjectKind::World;
-        else if (pointer.m_pType->IsDerivedFrom<plGameObject>())
-          kind = plCSharpNativeObjectKind::GameObject;
-        else if (pointer.m_pType->IsDerivedFrom<plComponent>())
-          kind = plCSharpNativeObjectKind::Component;
-
-        const plCSharpObjectHandle handle =
-          plCSharpObjectRegistry::GetSingleton().RegisterObject(
-            pointer.m_pObject, pointer.m_pType, kind);
+        const plCSharpObjectHandle handle = RegisterBorrowedObject(pointer);
         if (handle.m_uiValue == 0)
           return PL_FAILURE;
 
-        if (!plCSharpExecutionScope::TrackBorrowedHandle(handle))
-        {
-          plCSharpObjectRegistry::GetSingleton().UnregisterObject(handle);
-          return PL_FAILURE;
-        }
-
         out_value.m_Kind = plCSharpValueKind::ObjectHandle;
-        out_value.m_Flags = plCSharpEncodeObjectKind(kind);
+        out_value.m_Flags = plCSharpEncodeObjectKind(static_cast<plCSharpNativeObjectKind>(handle.m_uiKind));
         out_value.m_uiPayload0 = handle.m_uiValue;
         out_value.m_uiPayload1 = handle.m_uiGeneration;
         return PL_SUCCESS;
@@ -514,22 +544,7 @@ plResult plCSharpInstance::InvokeFunction(plUInt64 uiFunctionId, plStringView sF
     managedArguments.SetCount(arguments.GetCount());
     for (plUInt32 i = 0; i < arguments.GetCount(); ++i)
     {
-      resolved[i] = arguments[i];
-      if (arguments[i].IsA<plGameObjectHandle>())
-      {
-        plGameObject* pObject = nullptr;
-        resolved[i] = GetWorld() != nullptr && GetWorld()->TryGetObject(arguments[i].Get<plGameObjectHandle>(), pObject)
-                        ? plVariant(plTypedPointer(pObject, plGetStaticRTTI<plGameObject>()))
-                        : plVariant();
-      }
-      else if (arguments[i].IsA<plComponentHandle>())
-      {
-        plComponent* pComponent = nullptr;
-        resolved[i] = GetWorld() != nullptr && GetWorld()->TryGetComponent(arguments[i].Get<plComponentHandle>(), pComponent)
-                        ? plVariant(plTypedPointer(pComponent, pComponent->GetDynamicRTTI()))
-                        : plVariant();
-      }
-
+      resolved[i] = ResolveObjectHandle(GetWorld(), arguments[i]);
       if (VariantToManagedValue(resolved[i], managedArguments[i]).Failed())
       {
         plLog::Error("C# script function '{}' argument {} has unsupported native value type '{}'.",
@@ -568,6 +583,16 @@ plResult plCSharpInstance::InvokeFunction(plUInt64 uiFunctionId, plStringView sF
   }
 
   return PL_SUCCESS;
+}
+
+plCSharpObjectHandle plCSharpInstance::BorrowObject(const plVariant& objectHandle)
+{
+  const plVariant object = ResolveObjectHandle(GetWorld(), objectHandle);
+  if (!object.IsA<plTypedPointer>())
+    return {};
+
+  plCSharpExecutionScope scope(GetWorld(), &m_BorrowedHandles);
+  return RegisterBorrowedObject(object.Get<plTypedPointer>());
 }
 
 plResult plCSharpInstance::DispatchMessage(

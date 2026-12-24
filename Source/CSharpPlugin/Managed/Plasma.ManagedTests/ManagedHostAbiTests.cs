@@ -489,6 +489,7 @@ public sealed unsafe class ManagedHostAbiTests
                 new NativeObject(0x4401, 10, NativeObjectKind.Component));
 
             AssertJsonMessageDispatch(api, instance);
+            AssertObjectMessageDispatch(api, instance);
 
             var throwOnUpdate = new CSharpValue
             {
@@ -744,6 +745,76 @@ public sealed unsafe class ManagedHostAbiTests
         finally
         {
             Assert.Equal(CSharpStatus.Success, api.ReleaseValue(&enabled));
+        }
+    }
+
+    private static void AssertObjectMessageDispatch(ManagedApiV1 api, ulong instance)
+    {
+        var visitor = new NativeObject(0x4501, 11, NativeObjectKind.GameObject);
+        var contact = new NativeObject(0x4601, 12, NativeObjectKind.Component);
+
+        AssertSuccess(api, DispatchBeaconTouched(api, instance, Encode(visitor), Encode(contact), Encode(visitor)));
+        AssertObjectField(api, instance, nameof(RotatingBeacon.TargetGameObject), visitor);
+        AssertObjectField(api, instance, nameof(RotatingBeacon.TargetComponent), contact);
+        AssertObjectField(api, instance, nameof(RotatingBeacon.Target), visitor);
+
+        // Objects that no longer exist and empty values arrive as null.
+        AssertSuccess(api, DispatchBeaconTouched(api, instance, "null", "null", "null"));
+        AssertObjectField(api, instance, nameof(RotatingBeacon.TargetGameObject), default);
+        AssertObjectField(api, instance, nameof(RotatingBeacon.TargetComponent), default);
+        AssertObjectField(api, instance, nameof(RotatingBeacon.Target), default);
+
+        Assert.Equal(
+            CSharpStatus.InvalidValue,
+            DispatchBeaconTouched(api, instance, visitor: Encode(contact), contact: "null", value: "null"));
+        Assert.Contains("cannot be assigned", ReadLastError(api), StringComparison.Ordinal);
+
+        static string Encode(NativeObject value) =>
+            $$"""{"Id":{{value.Id}},"Generation":{{value.Generation}},"Kind":{{(uint)value.Kind}}}""";
+    }
+
+    private static CSharpStatus DispatchBeaconTouched(
+        ManagedApiV1 api,
+        ulong instance,
+        string visitor,
+        string contact,
+        string value)
+    {
+        byte[] message = Encoding.UTF8.GetBytes(
+            $$"""{"Visitor":{{visitor}},"Contact":{{contact}},"Value":{{value}}}""");
+        fixed (byte* json = message)
+        {
+            var payload = new CSharpValue
+            {
+                Kind = CSharpValueKind.Utf8String,
+                Payload0 = (ulong)(nuint)json,
+                Payload1 = checked((ulong)message.Length),
+            };
+            return api.DispatchMessage(
+                instance,
+                StableId.MessageHandler(ScriptName, "OnBeaconTouched", "plMsgBeaconTouched"),
+                &payload);
+        }
+    }
+
+    private static void AssertObjectField(
+        ManagedApiV1 api,
+        ulong instance,
+        string fieldName,
+        NativeObject expected)
+    {
+        CSharpValue value = default;
+        AssertSuccess(api, api.GetField(instance, StableId.ExposedField(ScriptName, fieldName), &value));
+        try
+        {
+            Assert.Equal(expected.IsValid ? CSharpValueKind.ObjectHandle : CSharpValueKind.Null, value.Kind);
+            Assert.Equal((CSharpValueFlags)((uint)expected.Kind << 8), value.Flags);
+            Assert.Equal(expected.Id, value.Payload0);
+            Assert.Equal(expected.Generation, value.Payload1);
+        }
+        finally
+        {
+            Assert.Equal(CSharpStatus.Success, api.ReleaseValue(&value));
         }
     }
 

@@ -63,12 +63,34 @@ namespace
     writer.EndObject();
   }
 
+  static void WriteObjectHandle(
+    plStandardJSONWriter& writer, plStringView sName, const plCSharpObjectHandle& handle)
+  {
+    if (handle.m_uiValue == 0)
+    {
+      writer.AddVariableNULL(sName);
+      return;
+    }
+
+    writer.BeginObject(sName);
+    writer.AddVariableUInt64("Id", handle.m_uiValue);
+    writer.AddVariableUInt64("Generation", handle.m_uiGeneration);
+    writer.AddVariableUInt32("Kind", handle.m_uiKind);
+    writer.EndObject();
+  }
+
   static bool WriteManagedJsonValue(
-    plStandardJSONWriter& writer, plStringView sName, const plVariant& value)
+    plStandardJSONWriter& writer, plStringView sName, const plVariant& value, plCSharpInstance& ref_receiver)
   {
     if (!value.IsValid())
     {
       writer.AddVariableNULL(sName);
+      return true;
+    }
+
+    if (value.IsA<plGameObjectHandle>() || value.IsA<plComponentHandle>())
+    {
+      WriteObjectHandle(writer, sName, ref_receiver.BorrowObject(value));
       return true;
     }
 
@@ -185,7 +207,7 @@ namespace
   }
 
   static plResult SerializeMessage(
-    const plMessage& msg, plString& out_sJson)
+    const plMessage& msg, plCSharpInstance& ref_receiver, plString& out_sJson)
   {
     plDefaultMemoryStreamStorage storage;
     plMemoryStreamWriter stream(&storage);
@@ -204,10 +226,10 @@ namespace
       plStringView sName = pProperty->GetPropertyName();
       sName.TrimWordStart("m_");
       const plVariant value = plReflectionUtils::GetMemberPropertyValue(pMember, &msg);
-      if (!WriteManagedJsonValue(writer, sName, value) && ShouldReportUnsupportedProperty(pProperty))
+      if (!WriteManagedJsonValue(writer, sName, value, ref_receiver) && ShouldReportUnsupportedProperty(pProperty))
       {
         plLog::Warning(
-          "C# message property '{}.{}' has unsupported value type '{}'; C# handlers receive null for it.",
+          "C# message property '{}.{}' has unsupported value type '{}'; C# handlers receive an empty value for it.",
           msg.GetDynamicRTTI()->GetTypeName(), pProperty->GetPropertyName(), value.GetType());
       }
     }
@@ -399,7 +421,7 @@ void plCSharpMessageHandler::Dispatch(
   }
 
   plString payloadJson;
-  if (SerializeMessage(ref_msg, payloadJson).Succeeded())
+  if (SerializeMessage(ref_msg, *pCSharpInstance, payloadJson).Succeeded())
   {
     pCSharpInstance
       ->DispatchMessage(pHandler->m_uiMessageHandlerId, payloadJson)
