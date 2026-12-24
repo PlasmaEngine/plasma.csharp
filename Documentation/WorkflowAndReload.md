@@ -32,6 +32,8 @@ Use **Create Script**, build the project, then assign its compiled script subass
 
 **Build Project** queues an asset processor build. Automatic source processing uses the same scheduler. The editor remains available while it compiles. **Problems** lists source diagnostics; activating a row opens the configured IDE at its file and location. **Build Output** retains semantic diagnostics. Stage timings are logged separately so changing milliseconds do not repeatedly modify the asset.
 
+A script opens in the configured IDE together with the project that compiles it: the C# project of the asset for game scripts, `EditorScripts/EditorScripts.csproj` for the project's editor scripts. Visual Studio Code opens the `EditorScripts` folder for the latter.
+
 The status reports asset build/import state. “Up to date” confirms the artifact is current; it does not acknowledge the revision currently running in another process. Consult the engine log for generation load/update messages.
 
 ## Edit during simulation

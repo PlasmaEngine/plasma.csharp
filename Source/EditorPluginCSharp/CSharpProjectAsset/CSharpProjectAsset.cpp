@@ -602,10 +602,11 @@ namespace
     return writeContents();
   }
 
-  plStatus OpenCSharpIDE(plStringView sProjectFile, plStringView sScriptFile = {}, plUInt32 uiLine = 0, plUInt32 uiColumn = 0)
+  /// \brief Starts the configured IDE with a project and the place to show in it. Both may be empty.
+  ///
+  /// Visual Studio Code opens a workspace file or a folder instead of a project, so it gets \a sVsCodeWorkspace.
+  plStatus LaunchCSharpIDE(plStringView sProjectFile, plStringView sVsCodeWorkspace, plStringView sScriptFile, plUInt32 uiLine, plUInt32 uiColumn)
   {
-    PL_SUCCEED_OR_RETURN(UpdateGeneratedProjectItemMode(sProjectFile));
-
     const plCSharpPreferences* pPreferences =
       plPreferences::QueryPreferences<plCSharpPreferences>();
 
@@ -614,7 +615,8 @@ namespace
       case plCSharpIDE::VisualStudio:
       {
         plHybridArray<plString, 4> arguments;
-        arguments.PushBack(sProjectFile);
+        if (!sProjectFile.IsEmpty())
+          arguments.PushBack(sProjectFile);
         if (!sScriptFile.IsEmpty())
           arguments.PushBack(sScriptFile);
         if (uiLine != 0)
@@ -630,7 +632,8 @@ namespace
       case plCSharpIDE::Rider:
       {
         plHybridArray<plString, 4> arguments;
-        arguments.PushBack(sProjectFile);
+        if (!sProjectFile.IsEmpty())
+          arguments.PushBack(sProjectFile);
         if (uiLine != 0)
         {
           plStringBuilder sLine;
@@ -645,11 +648,9 @@ namespace
 
       case plCSharpIDE::VisualStudioCode:
       {
-        plStringBuilder workspaceFile;
-        PL_SUCCEED_OR_RETURN(WriteVsCodeWorkspace(sProjectFile, workspaceFile));
-
         plHybridArray<plString, 3> arguments;
-        arguments.PushBack(workspaceFile);
+        if (!sVsCodeWorkspace.IsEmpty())
+          arguments.PushBack(sVsCodeWorkspace);
         if (!sScriptFile.IsEmpty())
         {
           arguments.PushBack("-g");
@@ -663,6 +664,27 @@ namespace
     }
 
     return plStatus("The selected C# IDE is not supported.");
+  }
+
+  /// \brief Opens the project of a C# project asset, with one of its scripts when \a sScriptFile names one.
+  plStatus OpenCSharpIDE(plStringView sProjectFile, plStringView sScriptFile = {}, plUInt32 uiLine = 0, plUInt32 uiColumn = 0)
+  {
+    PL_SUCCEED_OR_RETURN(UpdateGeneratedProjectItemMode(sProjectFile));
+
+    plStringBuilder workspaceFile;
+    if (plPreferences::QueryPreferences<plCSharpPreferences>()->m_IDE == plCSharpIDE::VisualStudioCode)
+      PL_SUCCEED_OR_RETURN(WriteVsCodeWorkspace(sProjectFile, workspaceFile));
+
+    return LaunchCSharpIDE(sProjectFile, workspaceFile, sScriptFile, uiLine, uiColumn);
+  }
+
+  /// \brief <project>/EditorScripts, whose sources the editor host compiles into an assembly of their own.
+  plStringBuilder GetEditorScriptsDirectory()
+  {
+    plStringBuilder directory = plToolsProject::GetSingleton()->GetProjectDirectory();
+    directory.AppendPath("EditorScripts");
+    directory.MakeCleanPath();
+    return directory;
   }
 
   void RefreshCSharpSourceAssets()
@@ -2770,6 +2792,9 @@ bool plCSharpProjectAssetDocument::OpenLocation(const plScriptDiagnostic& locati
   if (!plOSFile::ExistsFile(sFile))
     return false;
 
+  if (IsEditorScript(sFile))
+    return OpenEditorScriptInIDE(sFile, location.m_uiLine, location.m_uiColumn).Succeeded();
+
   // The project the file belongs to: the asset named by the problem, else the first C# project whose sources contain it.
   plStringBuilder sProjectFile;
   auto findProject = [&](const plAssetInfo* pInfo) -> bool
@@ -2858,6 +2883,42 @@ plStatus plCSharpProjectAssetDocument::OpenScriptInIDE(plStringView sScriptFile,
   return plStatus(plFmt(
     "Could not open C# project '{}' and script '{}': {}",
     projectFile, scriptFile, openStatus.m_sMessage));
+}
+
+bool plCSharpProjectAssetDocument::IsEditorScript(plStringView sScriptFile)
+{
+  if (!plToolsProject::IsProjectOpen())
+    return false;
+
+  plStringBuilder scriptFile(sScriptFile);
+  scriptFile.MakeCleanPath();
+
+  return plPathUtils::IsSubPath_NoCase(GetEditorScriptsDirectory(), scriptFile);
+}
+
+plStatus plCSharpProjectAssetDocument::OpenEditorScriptInIDE(plStringView sScriptFile, plUInt32 uiLine, plUInt32 uiColumn)
+{
+  plStringBuilder scriptFile(sScriptFile);
+  scriptFile.MakeCleanPath();
+  if (!plOSFile::ExistsFile(scriptFile))
+    return plStatus(plFmt("The C# source file '{}' does not exist.", scriptFile));
+
+  const plStringBuilder directory = GetEditorScriptsDirectory();
+
+  // The editor host writes this project when it compiles the scripts for the first time. Until then the script opens without one.
+  plStringBuilder projectFile(directory, "/EditorScripts.csproj");
+  if (!plOSFile::ExistsFile(projectFile))
+    projectFile.Clear();
+
+  const plStatus openStatus = LaunchCSharpIDE(projectFile, directory, scriptFile, uiLine, uiColumn);
+  if (openStatus.Succeeded())
+    return openStatus;
+
+  plLog::Warning("Could not open the editor script '{}' in the selected IDE: {}", scriptFile, openStatus.m_sMessage);
+  if (plEditorUiServices::OpenFileInDefaultProgram(scriptFile.GetData()))
+    return plStatus(PL_SUCCESS);
+
+  return openStatus;
 }
 
 void plCSharpProjectAssetDocument::CreateScript()

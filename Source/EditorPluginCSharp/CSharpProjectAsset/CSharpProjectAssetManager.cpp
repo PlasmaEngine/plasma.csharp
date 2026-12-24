@@ -616,9 +616,11 @@ plResult plCSharpScriptAssetManager::OpenDocumentExternally(plStringView sFilePa
 {
   SynchronizeUntouchedStarterClassName(sFilePath).LogFailure();
 
-  plCSharpProjectAssetDocument* pProjectDocument = OpenOrCreateAutomaticProject();
+  // The automatic project holds the game's scripts, so an editor script neither opens nor creates it.
+  const bool bEditorScript = plCSharpProjectAssetDocument::IsEditorScript(sFilePath);
+  plCSharpProjectAssetDocument* pProjectDocument = bEditorScript ? nullptr : OpenOrCreateAutomaticProject();
 
-  if (pProjectDocument == nullptr)
+  if (!bEditorScript && pProjectDocument == nullptr)
   {
     plLog::Error(
       "Could not open the hidden C# project for script '{}'. Opening the source file directly instead.",
@@ -635,7 +637,7 @@ plResult plCSharpScriptAssetManager::OpenDocumentExternally(plStringView sFilePa
     return PL_SUCCESS;
   }
 
-  const plStatus openStatus = pProjectDocument->OpenScriptInIDE(sFilePath);
+  const plStatus openStatus = bEditorScript ? plCSharpProjectAssetDocument::OpenEditorScriptInIDE(sFilePath) : pProjectDocument->OpenScriptInIDE(sFilePath);
   if (openStatus.Failed())
   {
     plLog::Error("Could not open C# script '{}': {}", sFilePath, openStatus.m_sMessage);

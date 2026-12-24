@@ -69,6 +69,12 @@ public:
   void OpenScript(plStringView sScriptFile);
   plStatus OpenScriptInIDE(plStringView sScriptFile, plUInt32 uiLine = 0, plUInt32 uiColumn = 0);
 
+  /// \brief Whether the file is below <project>/EditorScripts. Those sources belong to no C# project asset.
+  static bool IsEditorScript(plStringView sScriptFile);
+
+  /// \brief Opens an editor script in the configured IDE together with EditorScripts.csproj, the project that compiles it.
+  static plStatus OpenEditorScriptInIDE(plStringView sScriptFile, plUInt32 uiLine = 0, plUInt32 uiColumn = 0);
+
   /// \brief Shows the compiler output of a build that failed in an asset processor on the Problems page, as a build in
   /// the editor would.
   void ShowBackgroundBuildDiagnostics(plStringView sDiagnostics) { UpdateDiagnostics(sDiagnostics); }
