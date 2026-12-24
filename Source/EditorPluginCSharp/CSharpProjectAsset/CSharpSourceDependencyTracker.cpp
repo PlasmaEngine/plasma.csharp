@@ -253,10 +253,15 @@ struct plCSharpSourceDependencyTracker::Impl
     if (!m_Task.IsValid())
       return plStatus(PL_SUCCESS);
 
-    m_Task.Wait();
-    m_Task.Reset();
+    // Waiting can run other work of the main thread. MainThreadTick may complete this task there and start the next one.
+    const Plasma::JobHandle task = m_Task;
+    const plSharedPtr<SourceTaskResult> pResult = m_pResult;
+    task.Wait();
 
-    plSharedPtr<SourceTaskResult> pResult = m_pResult;
+    if (m_Task != task)
+      return plStatus(PL_SUCCESS);
+
+    m_Task.Reset();
     m_pResult = nullptr;
 
     if (pResult->m_uiGeneration != m_uiGeneration ||
