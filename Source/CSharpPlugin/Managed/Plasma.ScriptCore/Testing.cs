@@ -4,8 +4,10 @@ using System.Runtime.CompilerServices;
 namespace Plasma.Testing;
 
 /// <summary>Marks a method as a script test. The editor's project checks run it (ScriptTests kind).</summary>
-/// <remarks>The method takes no parameters. It is static, or its class has a parameterless constructor.
-/// Tests run outside a world, so they test script logic, not native objects.</remarks>
+/// <remarks>Use a non-generic method with no parameters returning void, Task or ValueTask.
+/// Async tests must return Task or ValueTask so failures after an await can be reported.
+/// The method is static or its class has a public parameterless constructor.
+/// Tests run outside a world and can exercise script logic without native objects.</remarks>
 [AttributeUsage(AttributeTargets.Method, Inherited = false)]
 public sealed class PlasmaTestAttribute : Attribute;
 

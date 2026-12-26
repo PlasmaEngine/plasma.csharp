@@ -10,7 +10,7 @@ internal static class Program
 {
     private const uint InspectorVersion = 1;
 
-    public static int Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
         try
         {
@@ -27,7 +27,7 @@ internal static class Program
 
             if (runTests)
             {
-                return TestRunner.Run(assemblyPath, outputPath, path => new InspectorLoadContext(path));
+                return await TestRunner.RunAsync(assemblyPath, outputPath, path => new InspectorLoadContext(path));
             }
 
             Inspect(assemblyPath, outputPath);
