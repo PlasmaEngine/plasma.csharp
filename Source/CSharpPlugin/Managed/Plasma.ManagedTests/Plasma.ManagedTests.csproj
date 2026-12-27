@@ -20,6 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../../EditorManaged/Plasma.ScriptInspector/TestRunner.cs" Link="ScriptInspector/TestRunner.cs" />
     <ProjectReference Include="../Plasma.ScriptCore/Plasma.ScriptCore.csproj" />
     <ProjectReference Include="../Plasma.Engine.Generator/Plasma.Engine.Generator.csproj" />
     <ProjectReference Include="../Plasma.ManagedHost/Plasma.ManagedHost.csproj" />

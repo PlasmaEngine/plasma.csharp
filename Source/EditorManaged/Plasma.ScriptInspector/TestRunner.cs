@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using Plasma.Testing;
@@ -13,7 +14,7 @@ internal static class TestRunner
 {
     private sealed record Result(string Name, bool Passed, string Message, string File, int Line, double Milliseconds);
 
-    public static int Run(string assemblyPath, string outputPath, Func<string, AssemblyLoadContext> createContext)
+    public static async Task<int> RunAsync(string assemblyPath, string outputPath, Func<string, AssemblyLoadContext> createContext)
     {
         AssemblyLoadContext context = createContext(Path.GetFullPath(assemblyPath));
         var results = new List<Result>();
@@ -23,7 +24,7 @@ internal static class TestRunner
             Assembly assembly = context.LoadFromAssemblyPath(Path.GetFullPath(assemblyPath));
             foreach (MethodInfo method in FindTests(assembly, results))
             {
-                results.Add(RunOne(assembly, method));
+                results.Add(await RunOneAsync(assembly, method));
             }
         }
         finally
@@ -53,7 +54,7 @@ internal static class TestRunner
         const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         return types
             .SelectMany(type => type.GetMethods(flags))
-            .Where(static method => IsTest(method) && method.GetParameters().Length == 0)
+            .Where(IsTest)
             .OrderBy(static method => method.DeclaringType?.FullName, StringComparer.Ordinal)
             .ThenBy(static method => method.Name, StringComparer.Ordinal);
     }
@@ -62,15 +63,34 @@ internal static class TestRunner
     private static bool IsTest(MethodInfo method) =>
         method.GetCustomAttributesData().Any(static data => data.AttributeType.FullName == typeof(PlasmaTestAttribute).FullName);
 
-    private static Result RunOne(Assembly assembly, MethodInfo method)
+    private static async Task<Result> RunOneAsync(Assembly assembly, MethodInfo method)
     {
         string name = $"{method.DeclaringType?.Name}.{method.Name}";
         var watch = Stopwatch.StartNew();
 
         try
         {
+            // Validate before constructing a fixture or invoking async void, whose failure cannot be observed here.
+            if (method.ContainsGenericParameters || method.GetParameters().Length != 0)
+                throw new InvalidOperationException("[PlasmaTest] methods must be non-generic and take no parameters.");
+            if (method.ReturnType == typeof(void) && method.IsDefined(typeof(AsyncStateMachineAttribute), inherit: false))
+                throw new InvalidOperationException("Use async Task or async ValueTask instead of async void for [PlasmaTest].");
+            if (method.ReturnType != typeof(void) && method.ReturnType != typeof(Task) && method.ReturnType != typeof(ValueTask))
+                throw new InvalidOperationException("[PlasmaTest] methods must return void, Task or ValueTask.");
+
             object? target = method.IsStatic ? null : Activator.CreateInstance(method.DeclaringType!);
-            method.Invoke(target, null);
+            object? result = method.Invoke(target, null);
+            if (method.ReturnType == typeof(Task))
+            {
+                if (result is not Task task)
+                    throw new InvalidOperationException("The test returned a null Task.");
+                await task;
+            }
+            else if (result is ValueTask valueTask)
+            {
+                await valueTask;
+            }
+
             return new Result(name, true, string.Empty, string.Empty, 0, watch.Elapsed.TotalMilliseconds);
         }
         catch (TargetInvocationException invocation) when (invocation.InnerException is not null)
