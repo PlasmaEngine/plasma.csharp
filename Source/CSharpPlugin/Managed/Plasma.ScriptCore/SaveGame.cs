@@ -30,14 +30,16 @@ public sealed class SaveGameResult
 }
 
 /// <summary>
-/// Main-thread client for the game-state-owned Save/Load service. Call Update each frame,
-/// and Dispose during shutdown/script reload. Saving captures the world of the current script call.
-/// Continuations are completed by Update on the engine thread; no worker touches managed game state.
+/// Client for the game-state-owned Save/Load service. Call Update each frame, and Dispose during shutdown/script reload.
+/// Saving captures the world of the current script call. Scripts usually run on a worker thread; the plugin then hands
+/// the request to the engine's main thread at the start of the next frame, and the save holds the world as it is there.
+/// An error of such a request, or of opening the service, arrives with the task.
+/// Continuations are completed by Update, on the thread of the script; no other thread touches managed game state.
+/// Use a client from one script at a time.
 /// </summary>
 public sealed class SaveGame : IDisposable, IOwnedService
 {
     private const string Library = "plCSharpPlugin";
-    private readonly int _thread = Environment.CurrentManagedThreadId;
     private ulong _session;
     private readonly ComponentScript? _owner;
     private readonly ulong _generation;
@@ -95,9 +97,9 @@ public sealed class SaveGame : IDisposable, IOwnedService
     /// <summary>Opt in named public script fields under a stable, versioned native graph schema.</summary>
     public void RegisterScript(string schema, uint version, params string[] fields)
     {
-        VerifyThread();
+        VerifyOpen();
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(new { command = "registerScript", schema, version, fields });
-        Check(NativeRequest(_session, json, (uint)json.Length, out _));
+        Check(NativeRequest(_session, json, (uint)json.Length, 1, out _));
     }
 
     public Task<SaveGameResult> SaveAsync(Guid profile, Guid slot, string name, string scene, string contentVersion,
@@ -141,10 +143,10 @@ public sealed class SaveGame : IDisposable, IOwnedService
 
     private Task<SaveGameResult> Request(object request, CancellationToken cancellation)
     {
-        VerifyThread();
+        VerifyOpen();
         if (cancellation.IsCancellationRequested) return Task.FromCanceled<SaveGameResult>(cancellation);
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(request);
-        Check(NativeRequest(_session, json, checked((uint)json.Length), out ulong job));
+        Check(NativeRequest(_session, json, checked((uint)json.Length), 0, out ulong job));
         Pending pending = new();
         pending.Registration = cancellation.Register(() => Interlocked.Exchange(ref pending.Cancel, 1));
         _pending.Add(job, pending);
@@ -153,7 +155,7 @@ public sealed class SaveGame : IDisposable, IOwnedService
 
     public void Update()
     {
-        VerifyThread();
+        VerifyOpen();
         foreach (var (job, pending) in _pending.ToArray())
         {
             if (_session == 0) break; // A completed continuation may dispose this service.
@@ -180,7 +182,6 @@ public sealed class SaveGame : IDisposable, IOwnedService
     public void Dispose()
     {
         if (_session == 0) return;
-        VerifyThread();
         NativeClose(_session);
         _session = 0;
         lock (Clients) Clients.Remove(this);
@@ -188,11 +189,7 @@ public sealed class SaveGame : IDisposable, IOwnedService
         var pending = _pending.Values.ToArray(); _pending.Clear();
         foreach (var job in pending) { job.Registration.Dispose(); job.Completion.TrySetCanceled(); }
     }
-    private void VerifyThread()
-    {
-        ObjectDisposedException.ThrowIf(_session == 0, this);
-        if (Environment.CurrentManagedThreadId != _thread) throw new InvalidOperationException("SaveGame must be used on its engine thread.");
-    }
+    private void VerifyOpen() => ObjectDisposedException.ThrowIf(_session == 0, this);
     private static void Check(SaveGameError error) { if (error != SaveGameError.Success) throw new SaveGameException(error); }
 
     [DllImport(Library, EntryPoint = "plSaveGameManagedOpen", CallingConvention = CallingConvention.Cdecl)]
@@ -200,7 +197,7 @@ public sealed class SaveGame : IDisposable, IOwnedService
     [DllImport(Library, EntryPoint = "plSaveGameManagedClose", CallingConvention = CallingConvention.Cdecl)]
     private static extern void NativeClose(ulong session);
     [DllImport(Library, EntryPoint = "plSaveGameManagedRequest", CallingConvention = CallingConvention.Cdecl)]
-    private static extern SaveGameError NativeRequest(ulong session, byte[] json, uint size, out ulong job);
+    private static extern SaveGameError NativeRequest(ulong session, byte[] json, uint size, uint registersScript, out ulong job);
     [DllImport(Library, EntryPoint = "plSaveGameManagedCancel", CallingConvention = CallingConvention.Cdecl)]
     private static extern void NativeCancel(ulong session, ulong job);
     [DllImport(Library, EntryPoint = "plSaveGameManagedPoll", CallingConvention = CallingConvention.Cdecl)]

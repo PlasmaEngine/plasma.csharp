@@ -12,12 +12,27 @@
 #include <Core/World/Component.h>
 #include <Foundation/Application/Application.h>
 #include <Foundation/Basics/Platform/Win/IncludeWindows.h>
+#include <Foundation/Communication/GlobalEvent.h>
 #include <Foundation/Configuration/Startup.h>
 #include <Foundation/Logging/ConsoleWriter.h>
+#include <Foundation/IO/FileSystem/DataDirTypeFolder.h>
+#include <Foundation/IO/FileSystem/FileSystem.h>
 #include <Foundation/IO/JSONReader.h>
 #include <Foundation/IO/MemoryStream.h>
 #include <Foundation/IO/OSFile.h>
+#include <Foundation/Threading/ThreadUtils.h>
 #include <Foundation/Utilities/CommandLineUtils.h>
+#include <GameEngine/SaveGame/Persistence.h>
+
+#include <thread>
+
+extern "C"
+{
+  PL_CSHARPPLUGIN_DLL plUInt32 plSaveGameManagedOpen(const char* project, plUInt64* output);
+  PL_CSHARPPLUGIN_DLL void plSaveGameManagedClose(plUInt64 id);
+  PL_CSHARPPLUGIN_DLL plUInt32 plSaveGameManagedRequest(plUInt64 id, const plUInt8* json, plUInt32 length, plUInt32 registersScript, plUInt64* output);
+  PL_CSHARPPLUGIN_DLL plUInt32 plSaveGameManagedPoll(plUInt64 id, plUInt64 operation, char* output, plUInt32 capacity, plUInt32* required);
+}
 
 /// Takes text the way engine code does: as views.
 struct plScriptExtensionClass_CSharpTextTest
@@ -105,6 +120,108 @@ namespace
     const plCSharpObjectHandle late = registry.RegisterObject(pLate, plGetStaticRTTI<plGameObject>(), plCSharpNativeObjectKind::GameObject);
     PL_SUCCEED_OR_RETURN(Require(plCSharpExecutionScope::TrackBorrowedHandle(late), "A full list made room by releasing deleted objects"));
     return Require(ref_borrowed.GetCount() == 1, "Only the live object's handle remains");
+  }
+
+  /// Scripts run in the job that updates their world, but the engine's save service only works on the main thread.
+  plResult TestSaveFromWorkerThread()
+  {
+    const plStringBuilder folder(plOSFile::GetTempDataFolder("CSharpRuntimeTests"), "/Saves");
+    plOSFile::DeleteFolder(folder).IgnoreResult();
+    PL_SUCCEED_OR_RETURN(plOSFile::CreateDirectoryStructure(folder));
+    plFileSystem::RegisterDataDirectoryFactory(plDataDirectory::FolderType::Factory);
+    PL_SUCCEED_OR_RETURN(plFileSystem::AddDataDirectory(folder, "SaveTest", "appdata", plDataDirUsage::AllowWrites));
+    PL_SCOPE_EXIT(plFileSystem::RemoveDataDirectoryGroup("SaveTest"));
+
+    constexpr plUInt32 uiBusy = 3;      // plSaveGameError::Busy
+    constexpr plUInt32 uiCancelled = 4; // plSaveGameError::Cancelled
+    const auto onWorker = [](auto function) { std::thread(function).join(); };
+    const auto request = [](plUInt64 session, plStringView json, plUInt64& out_job) {
+      return plSaveGameManagedRequest(session, reinterpret_cast<const plUInt8*>(json.GetStartPointer()), json.GetElementCount(), 0, &out_job);
+    };
+    // Runs the start of a frame and then the script's poll on another thread, until the job is done.
+    const auto finish = [&](plUInt64 session, plUInt64 job, plJSONReader& out_result) -> plResult {
+      plUInt32 uiStatus = uiBusy;
+      plDynamicArray<char> text;
+      const plTime start = plTime::Now();
+      while (uiStatus == uiBusy && plTime::Now() - start < plTime::MakeFromSeconds(20))
+      {
+        PL_BROADCAST_EVENT(GameApp_BeginAppTick);
+        onWorker([&]() {
+          plUInt32 uiSize = 0;
+          uiStatus = plSaveGameManagedPoll(session, job, nullptr, 0, &uiSize);
+          if (uiStatus != 0) return;
+          text.SetCount(uiSize);
+          uiStatus = plSaveGameManagedPoll(session, job, text.GetData(), uiSize, &uiSize);
+        });
+        plThreadUtils::Sleep(plTime::MakeFromMilliseconds(1));
+      }
+      PL_SUCCEED_OR_RETURN(Require(uiStatus == 0 && !text.IsEmpty(), "A job of a worker thread finishes"));
+      plRawMemoryStreamReader stream(text.GetData(), text.GetCount() - 1);
+      return out_result.Parse(stream);
+    };
+    const auto status = [](const plJSONReader& result) { return result.GetTopLevelObject().GetValue("status")->ConvertTo<plUInt32>(); };
+    const auto revision = [](const plJSONReader& result) { return result.GetTopLevelObject().GetValue("revision")->ConvertTo<plString>(); };
+
+    plWorldDesc worldDesc("CSharp save test");
+    plWorld world(worldDesc);
+    // The game state does this when it switches to a loaded scene.
+    {
+      PL_LOCK(world.GetWriteMarker());
+      PL_SUCCEED_OR_RETURN(Require(world.GetOrCreateModule<plSaveGameWorldModule>()->BeginTracking() == plSaveGameError::Success, "The world tracks its content"));
+    }
+    const plStringView ids = R"("profile":"11111111-2222-3333-4444-555555555555","slot":"66666666-7777-8888-9999-aaaaaaaaaaaa"})"_plsv;
+    const plStringBuilder save(R"({"command":"save","name":"Slot","scene":"Scene","contentVersion":"1",)", ids);
+    const plStringBuilder readMetadata(R"({"command":"metadata",)", ids);
+
+    plUInt64 session = 0, job = 0;
+    plUInt32 uiOpen = 1, uiRequest = 1;
+    onWorker([&]() {
+      plCSharpExecutionScope scope(&world);
+      uiOpen = plSaveGameManagedOpen("CSharpRuntimeTests", &session);
+      uiRequest = request(session, save, job);
+    });
+    PL_SUCCEED_OR_RETURN(Require(uiOpen == 0 && uiRequest == 0 && session != 0 && job != 0, "A worker thread can ask for a save"));
+
+    plJSONReader saved;
+    PL_SUCCEED_OR_RETURN(finish(session, job, saved));
+    plStringBuilder saveStatus;
+    saveStatus.SetFormat("The save succeeded (plSaveGameError {})", status(saved));
+    PL_SUCCEED_OR_RETURN(Require(status(saved) == 0, saveStatus));
+
+    PL_SUCCEED_OR_RETURN(Require(request(session, readMetadata, job) == 0, "The main thread can use the same session"));
+    plJSONReader metadata;
+    PL_SUCCEED_OR_RETURN(finish(session, job, metadata));
+    PL_SUCCEED_OR_RETURN(Require(status(metadata) == 0 && revision(metadata) == revision(saved), "Metadata reports the revision that the save wrote"));
+
+    // The world of the script is deleted before the next frame.
+    {
+      plWorldDesc shortDesc("CSharp short-lived world");
+      plUniquePtr<plWorld> pShort = PL_DEFAULT_NEW(plWorld, shortDesc);
+      onWorker([&]() {
+        plCSharpExecutionScope scope(pShort.Borrow());
+        uiRequest = request(session, save, job);
+      });
+    }
+    plJSONReader gone;
+    PL_SUCCEED_OR_RETURN(finish(session, job, gone));
+    PL_SUCCEED_OR_RETURN(Require(status(gone) == uiCancelled, "Saving a deleted world is cancelled"));
+
+    onWorker([&]() { plSaveGameManagedClose(session); });
+    PL_BROADCAST_EVENT(GameApp_BeginAppTick);
+
+    // The error of opening the service arrives with the request.
+    onWorker([&]() {
+      uiOpen = plSaveGameManagedOpen("not/a/name", &session);
+      uiRequest = request(session, R"({"command":"profiles"})", job);
+    });
+    plJSONReader failed;
+    PL_SUCCEED_OR_RETURN(finish(session, job, failed));
+    PL_SUCCEED_OR_RETURN(Require(uiOpen == 0 && status(failed) != 0, "A service that cannot open fails its requests"));
+    onWorker([&]() { plSaveGameManagedClose(session); });
+    PL_BROADCAST_EVENT(GameApp_BeginAppTick);
+
+    plLog::Success("PASS: saving from a worker thread.");
+    return PL_SUCCESS;
   }
 
   /// The "Plasma.Scene" table against a real world: hierarchy, components, object creation and lookup,
@@ -751,6 +868,7 @@ public:
     PL_SUCCEED_OR_RETURN(MeasureEngineCalls());
     PL_SUCCEED_OR_RETURN(TestTextArguments());
     PL_SUCCEED_OR_RETURN(TestSceneApi());
+    PL_SUCCEED_OR_RETURN(TestSaveFromWorkerThread());
 
     // The fixture-free checks above can run alone with -registryOnly.
     if (plCommandLineUtils::GetGlobalInstance()->GetBoolOption("-registryOnly"))

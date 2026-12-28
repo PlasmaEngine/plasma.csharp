@@ -495,6 +495,9 @@ namespace
   }
 } // namespace
 
+// CSharpSaveGame.cpp
+void plCSharpSaveGame_Shutdown();
+
 // clang-format off
 PL_BEGIN_SUBSYSTEM_DECLARATION(CSharpPlugin, CSharpHost)
 
@@ -522,6 +525,7 @@ ON_HIGHLEVELSYSTEMS_SHUTDOWN
   plCSharpProjectRuntime::GetSingleton().ShutdownLifecycleSubscriptions();
   plCSharpHost* pHost = plCSharpHost::GetSingleton();
   PL_DEFAULT_DELETE(pHost);
+  plCSharpSaveGame_Shutdown();
 }
 
 PL_END_SUBSYSTEM_DECLARATION;
