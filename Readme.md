@@ -26,9 +26,9 @@ hostFxrParameters.dotnet_root = bUsePrivateRuntime ? privateDotNetRootWide.GetDa
 ```
 
 Install the component and the package is self-contained. Skip it and `hostfxr` resolves a .NET 10
-runtime installed on the machine instead. The host requires .NET 10.0.10 or a compatible newer
+runtime installed on the machine instead. The host requires .NET 10.0.16 or a compatible newer
 10.0 patch; having a .NET SDK installed does not guarantee that runtime requirement is met.
-The bundled 10.0.10 runtime is the recommended default. Engine ABI compatibility is checked
+The bundled 10.0.16 runtime is the recommended default. Engine ABI compatibility is checked
 separately and is not relaxed by runtime patch selection.
 
 Blobs are content-addressed, so the runtime is uploaded once and every later version of this package
