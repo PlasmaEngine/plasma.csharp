@@ -59,7 +59,6 @@ public sealed class GameSettings : IDisposable, IOwnedService
     private static readonly HashSet<GameSettings> Clients = [];
     private readonly ComponentScript? _owner;
     private readonly ulong _generation;
-    private readonly int _thread = Environment.CurrentManagedThreadId;
     private bool _disposed;
     private ulong _transaction;
     private GameSettingsStatus? _lastStatus;
@@ -135,7 +134,6 @@ public sealed class GameSettings : IDisposable, IOwnedService
     private GameSettingsState Command(string command, object? args = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_thread != Environment.CurrentManagedThreadId) throw new InvalidOperationException("Use the settings client on its creating script thread.");
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(args ?? new { });
         uint error = Native(command, json, (uint)json.Length, null, 0, out uint size);
         if (error != 0) throw new InvalidOperationException($"Settings bridge failed: {error}");
